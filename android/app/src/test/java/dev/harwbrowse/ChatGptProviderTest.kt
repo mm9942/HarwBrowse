@@ -36,6 +36,29 @@ class ChatGptProviderTest {
         assertFalse(linked.copy(grantUntilElapsedMs = 0L).canTranslate)
     }
 
+    @Test fun signInUsesTheNormalSystemBrowserTask() {
+        val valid = android.net.Uri.parse("https://auth.openai.com/api/accounts/authorize?state=synthetic")
+        val intent = dev.harwbrowse.account.externalSignInIntent(valid, "com.example.browser")
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+        assertTrue(intent.hasCategory(android.content.Intent.CATEGORY_BROWSABLE))
+        assertEquals("com.example.browser", intent.`package`)
+        assertEquals(valid, intent.data)
+        assertTrue(intent.flags and android.content.Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertNull(intent.extras)
+        assertTrue(runCatching { dev.harwbrowse.account.externalSignInIntent(
+            android.net.Uri.parse("https://example.invalid/api/accounts/authorize"), "com.example.browser") }.isFailure)
+    }
+
+    @Test fun signInErrorsExposeOnlyBoundedPhases() {
+        assertEquals(dev.harwbrowse.account.AccountIssue.Timeout,
+            dev.harwbrowse.account.siwcFailureIssue(SiwcFailure(SiwcFailureKind.CallbackTimeout)))
+        assertEquals(dev.harwbrowse.account.AccountIssue.Denied,
+            dev.harwbrowse.account.siwcFailureIssue(SiwcFailure(SiwcFailureKind.Denied)))
+        assertEquals(dev.harwbrowse.account.AccountIssue.InvalidResponse,
+            dev.harwbrowse.account.siwcFailureIssue(SiwcFailure()))
+        assertNull(SiwcFailure(SiwcFailureKind.CallbackTimeout).message)
+    }
+
     @Test fun noDeploymentGrantMeansNoSignInOrRequests() = runBlocking {
         val provider = ChatGptProvider()
         assertFalse(provider.restore().canConnect)

@@ -14,6 +14,8 @@ import dev.harwbrowse.ChatGptStatus
 import dev.harwbrowse.Target
 import dev.harwbrowse.Usage
 import dev.harwbrowse.translation.TranslationRoute
+import dev.harwbrowse.siwc.SiwcFailure
+import dev.harwbrowse.siwc.SiwcFailureKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -22,10 +24,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-// Native host only. Target an external system browser using Custom Tabs. Do not
+// Native host only. Target an external system browser in its own task. Do not
 // resolve through HarwBrowse, use an embedded view, log the URI or fall back.
-internal fun interface ExternalCustomTab {
+internal fun interface ExternalSignInBrowser {
     fun launch(uri: Uri)
+}
+
+// A phase-only diagnostic: never expose response bodies, callback URLs or tokens.
+internal fun siwcFailureIssue(error: SiwcFailure): AccountIssue = when (error.kind) {
+    SiwcFailureKind.CallbackTimeout -> AccountIssue.Timeout
+    SiwcFailureKind.Denied -> AccountIssue.Denied
+    SiwcFailureKind.InvalidResponse -> AccountIssue.InvalidResponse
 }
 
 // For the normal profile only. The caller supplies its single, deployment-gated
@@ -33,7 +42,7 @@ internal fun interface ExternalCustomTab {
 @Composable
 internal fun rememberChatGptAccount(
     lifecycle: Lifecycle, provider: ChatGptProvider, normalPreferences: SharedPreferences,
-    browser: ExternalCustomTab?
+    browser: ExternalSignInBrowser?
 ): TranslationAccount {
     val scope = rememberCoroutineScope()
     val owner = remember(scope, provider, normalPreferences, browser) {
@@ -85,7 +94,7 @@ internal fun ChatGptStatus.accountSnapshot(
 internal class ChatGptAccountOwner(
     private val provider: ChatGptProvider,
     private val preferences: SharedPreferences,
-    private val browser: ExternalCustomTab?,
+    private val browser: ExternalSignInBrowser?,
     private val scope: CoroutineScope
 ) : TranslationAccountOwner {
     private val chat = TranslationProvider.ChatGPT
@@ -183,7 +192,9 @@ internal class ChatGptAccountOwner(
                         restored = true
                     }
                     AccountAction.Connect -> {
-                        val result = provider.connect { raw ->
+                        val result = provider.connect(onVerifying = {
+                            state.value = mapOf(chat to AccountStatus(++revision, LinkPhase.Verifying))
+                        }) { raw ->
                             val uri = Uri.parse(raw)
                             check(uri.scheme == "https" && uri.encodedAuthority == "auth.openai.com" &&
                                 uri.encodedPath == "/api/accounts/authorize" && uri.fragment == null)
@@ -210,8 +221,10 @@ internal class ChatGptAccountOwner(
             } catch (cancelled: CancellationException) {
                 issue = AccountIssue.Cancelled
                 throw cancelled
+            } catch (failure: SiwcFailure) {
+                if (issue == null) issue = siwcFailureIssue(failure)
             } catch (_: Exception) {
-                issue = AccountIssue.InvalidResponse
+                if (issue == null) issue = AccountIssue.InvalidResponse
             } finally {
                 busy = false
                 publish(provider.status(), issue)

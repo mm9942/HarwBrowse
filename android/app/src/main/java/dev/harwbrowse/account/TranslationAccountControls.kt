@@ -225,7 +225,7 @@ private fun AccountStatus.description(provider: TranslationProvider, now: Long):
         AccountIssue.SignInPending -> "Eine frühere Anmeldung läuft noch. Prüfe danach die Verbindung."
         AccountIssue.Denied -> "Zugriff nicht freigegeben."
         AccountIssue.NoBrowser -> "Kein unterstützter Browser für die Anmeldung verfügbar."
-        AccountIssue.Timeout -> "Zeitüberschreitung. Bitte erneut versuchen."
+        AccountIssue.Timeout -> "Keine Rückmeldung vom Anmeldebrowser innerhalb von 5 Minuten. Bitte neue Anmeldung starten."
         AccountIssue.WrongAccount -> "Das gewählte Konto stimmt nicht mit der Verbindung überein."
         AccountIssue.InvalidResponse -> "Die Anmeldung konnte nicht bestätigt werden."
         AccountIssue.Offline -> "Verbindung nicht erreichbar."

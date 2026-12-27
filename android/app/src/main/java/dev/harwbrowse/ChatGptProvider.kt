@@ -161,7 +161,7 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
     fun cancelLogin() { attempt?.cancel() }
 
     // The launcher belongs to native UI and must explicitly target an external system browser.
-    suspend fun connect(openCustomTab: (String) -> Unit): ChatGptStatus = coroutineScope {
+    suspend fun connect(onVerifying: () -> Unit = {}, openBrowser: (String) -> Unit): ChatGptStatus = coroutineScope {
         val context = app ?: return@coroutineScope status()
         if (!lock.tryLock()) return@coroutineScope status()
         try {
@@ -177,7 +177,7 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
                     }
                 }
                 val next = signInWithChatgpt(reg[0], reg[1].takeIf { it.isNotEmpty() }, reg[2].takeIf { it.isNotEmpty() },
-                    openCustomTab) { issued ->
+                    openBrowser, onVerifying) { issued ->
                     if (reg[1].isEmpty()) check(registration.save(context, listOf(reg[0], issued, "")))
                     else check(reg[1] == issued)
                 }
@@ -192,8 +192,12 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
             } catch (e: CancellationException) {
                 if (state.phase == ChatGptPhase.CONNECTING) state = old
                 throw e
+            } catch (failure: SiwcFailure) {
+                state = old
+                throw failure
             } catch (_: Exception) {
                 state = old
+                throw SiwcFailure()
             } finally { attempt = null }
             status()
         } finally { lock.unlock() }

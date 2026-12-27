@@ -116,7 +116,8 @@ private fun siwcRandomValue(): String = siwcBase64(ByteArray(32).also(Random::ne
 
 internal fun siwcBase64(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
-internal class SiwcFailure : Exception()
+internal enum class SiwcFailureKind { CallbackTimeout, Denied, InvalidResponse }
+internal class SiwcFailure(val kind: SiwcFailureKind = SiwcFailureKind.InvalidResponse) : Exception()
 internal fun hasPlan(scope: String) = scope.split(' ').containsAll(
     listOf("openid", "offline_access", "resource.invoke", SiwcPlanScope)
 )
@@ -267,7 +268,7 @@ internal fun revoke(record: Credentials) {
 
 internal suspend fun signInWithChatgpt(
     hostId: String, returningClient: String?, expectedSubject: String?,
-    openBrowser: (String) -> Unit, beforeTokenExchange: (String) -> Unit
+    openBrowser: (String) -> Unit, onVerifying: () -> Unit, beforeTokenExchange: (String) -> Unit
 ): Credentials = withContext(Dispatchers.IO) {
     val (attempt, callback) = ServerSocket().use { server ->
         server.bind(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0), 4)
@@ -276,7 +277,8 @@ internal suspend fun signInWithChatgpt(
         withContext(Dispatchers.Main.immediate) { openBrowser(attempt.authorizeUrl) }
         attempt to waitForChatgptCallback(server, attempt)
     }
-    if (callback !is SiwcCallback.Code) throw SiwcFailure()
+    if (callback !is SiwcCallback.Code) throw SiwcFailure(SiwcFailureKind.Denied)
+    withContext(Dispatchers.Main.immediate) { onVerifying() }
     beforeTokenExchange(callback.clientId)
     currentCoroutineContext().ensureActive()
     exchange(callback.clientId, listOf("grant_type" to "authorization_code", "code" to callback.code,
@@ -310,7 +312,7 @@ private suspend fun waitForChatgptCallback(
             if (callback != null) return callback
         }
     }
-    throw SiwcFailure()
+    throw SiwcFailure(SiwcFailureKind.CallbackTimeout)
 }
 
 private fun readChatgptCallback(socket: Socket, attempt: SiwcAttempt, port: Int, deadline: Long): SiwcCallback {
