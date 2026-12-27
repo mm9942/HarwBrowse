@@ -1447,6 +1447,8 @@ class MainActivity : ComponentActivity() {
                         "login" -> BlockedFeature(Capability.LOGIN)
                         "extensions" -> BlockedFeature(Capability.EXTENSIONS)
                         "model" -> {
+                            dev.harw.mobile.HarwAppProviderSettings()
+                            HorizontalDivider()
                             TranslationAccountSettings(account)
                             if(account.provider==TranslationProvider.OpenAiApi) {
                                 DirectPreferences(defaults,session)
