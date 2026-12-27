@@ -106,7 +106,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     }
     private var committedUrl:String?=null
     fun currentArticle(url:String):Boolean = !isPrivate && !closed && !demo && !discarded && !busy &&
-        !failed && ready && networkReady && scripts && view.settings.javaScriptEnabled &&
+        !failed && ready && networkReady && scripts && view.credentials.active==null && view.settings.javaScriptEnabled &&
         !view.settings.blockNetworkLoads && view.isShown && view.hasWindowFocus() &&
         view.certificate!=null && view.url==url && address==url && committedUrl==url &&
         directOrigin(url)==origin
@@ -321,7 +321,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     }
     // Leaving the foreground revokes transmission immediately. Only an
     // acknowledged local undo may survive, never a pending or paired write.
-    fun suspendUi() {
+    fun suspendUi(preserveNativeCredentials:Boolean=false) {
         val grant=permission
         val bridge=article
         if(!closed && !discarded && !failed && grant!=null && bridge?.hasConfirmedUndo==true &&
@@ -329,6 +329,11 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             localAccess.dismiss()
             sheet=false
             checkBroker(view.credentials.invalidate())
+        } else if(preserveNativeCredentials && view.credentials.active!=null) {
+            // Android may pause the Activity while its own credential selector is
+            // open. Never preserve a translation grant or a tab after detachment.
+            editor?.cancelRestore()
+            dropArticle()
         } else revoke()
     }
     fun revoke(): Boolean {
@@ -337,8 +342,10 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         return !closed && checkBroker(view.credentials.invalidate())
     }
     fun credentialStatus(kind: SiteCredential) {
-        if (closed || discarded || demo) return
-        val status=view.credentials.status(kind)
+        if (closed || discarded || demo || isPrivate || !ready || failed || article!=null || sheet || committedUrl!=address) return
+        val committed=view.credentials.commit(address)
+        val status=committed ?: view.credentials.prompt(kind)?.let {view.credentials.respond(it,true)} ?: CredentialStatus.BLOCKED
+        if(view.credentials.active!=null) retireStandby()
         checkBroker(status)
         Toast.makeText(context,status.message,Toast.LENGTH_LONG).show()
     }
@@ -1053,11 +1060,20 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this,"Die Seite ist noch nicht bereit.",Toast.LENGTH_SHORT).show()
                     else {
                         finding=false
+                        if(tab.view.credentials.active!=null) tab.revoke()
                         tab.sheet=true
                     }
                 }
                 "autofill" -> { dismiss(); tab.credentialStatus(SiteCredential.AUTOFILL) }
                 "passkey" -> { dismiss(); tab.credentialStatus(SiteCredential.PASSKEY) }
+                "credentialSettings" -> {
+                    dismiss()
+                    val target=if(android.os.Build.VERSION.SDK_INT>=34) "android.settings.CREDENTIAL_PROVIDER" else android.provider.Settings.ACTION_SETTINGS
+                    try {startActivity(android.content.Intent(target))}
+                    catch(_:android.content.ActivityNotFoundException) {
+                        Toast.makeText(this,"Öffne in Android die Einstellungen für Passwörter, Passkeys und Autofill.",Toast.LENGTH_LONG).show()
+                    }
+                }
                 "revoke" -> { dismiss(); tab.revoke() }
                 "more" -> dock=Dock.More
                 "manage" -> {filter="";show("manage")}
@@ -1438,6 +1454,8 @@ class MainActivity : ComponentActivity() {
                                 scripts=it;options.edit().putBoolean("scripts",it).apply()
                             }
                             Text("Bestehende Tabs bleiben unverändert. Direkte Onion-Ziele gesperrt. Kein vollständiger DNS-Schutz.")
+                            MenuRow("settings","Passwörter, Passkeys & Autofill-Anbieter") {action("credentialSettings")}
+                            Text("Android verwaltet Proton Pass, Google und andere installierte Anbieter. Die Auswahl und Freigabe erfolgen dort.")
                             MenuRow("settings","Cookies und Website-Daten") {dataOpen=true}
                             BlockedFeature(Capability.TOR)
                             HarwVpnStatusPanel()
@@ -1511,7 +1529,7 @@ class MainActivity : ComponentActivity() {
         restoredStatus.detach()
         chatSession.invalidateDirect()
         chatSession.detachEnrolled()
-        tabs.forEach { it.suspendUi() }
+        tabs.forEach { it.suspendUi(preserveNativeCredentials=true) }
         super.onPause()
     }
 

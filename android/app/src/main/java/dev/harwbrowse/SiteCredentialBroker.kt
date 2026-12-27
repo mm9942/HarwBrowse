@@ -20,12 +20,20 @@ internal enum class CredentialStatus(val message: String) {
     DENIED("Zugriff verweigert."),
     FRAME_UNVERIFIED("Autofill gesperrt. Die Herkunft der Formularfelder ist nicht sicher prüfbar."),
     RP_UNVERIFIED("Passkeys gesperrt. Anfragender Frame und Anmeldedienst sind nicht sicher prüfbar."),
+    AUTOFILL_ENABLED("Android-Autofill für dieses Dokument aktiv. Tippe auf das Login-Feld; dein Passwortmanager entscheidet."),
+    PASSKEY_ENABLED("Android-WebAuthn für dieses Dokument aktiv. Der Passwortmanager muss HarwBrowse als vertrauenswürdigen Browser zulassen."),
+    PROVIDER_UNAVAILABLE("Native Anmeldeschnittstelle oder Passwortmanager nicht verfügbar. Prüfe Androids Passwort- und Passkey-Einstellungen."),
     DISCARD_VIEW("Sperren fehlgeschlagen. Diesen Tab schließen.")
 }
 
 internal interface CredentialPlatform {
     fun liveOrigin(): String?
     fun disable(): Boolean
+    // Default remains deny. Only an OS-owned WebView adapter can enable a route.
+    fun enable(kind:SiteCredential):CredentialStatus = when(kind) {
+        SiteCredential.AUTOFILL -> CredentialStatus.FRAME_UNVERIFIED
+        SiteCredential.PASSKEY -> CredentialStatus.RP_UNVERIFIED
+    }
 }
 
 // Identity, not equality, binds the native dialog to one broker and one document.
@@ -37,6 +45,8 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
     private var pending: CredentialPrompt? = null
     private var closed = false
     private var unsafe = false
+    var active:SiteCredential?=null
+        private set
 
     // Only from a successful, non-demo main-frame onPageCommitVisible.
     fun commit(url: String): CredentialStatus? {
@@ -46,13 +56,14 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
         return if (committed == null) CredentialStatus.BLOCKED else null
     }
 
-    // Show this directly instead of offering a permission dialog. A top-level
-    // URL cannot authenticate the owner of a virtual field or a WebAuthn RP.
+    // A top-level URL does not authenticate a virtual field or WebAuthn RP.
+    // Only the native WebView/OS-selected provider may perform that check.
     fun status(kind: SiteCredential): CredentialStatus {
         if (unsafe) return CredentialStatus.DISCARD_VIEW
         if (closed || committed == null || committed != liveOrigin()) {
             pending = null
             committed = null
+            if(active!=null && !reset()) return quarantine()
             return CredentialStatus.BLOCKED
         }
         return when (kind) {
@@ -61,7 +72,8 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
         }
     }
 
-    // Compatibility for existing native dialogs. No prompt can authorize access.
+    // One explicit native action, bound to this broker and committed origin.
+    // It may enable platform support, never authorizes a particular credential.
     fun prompt(kind: SiteCredential): CredentialPrompt? {
         pending = null
         if (status(kind) == CredentialStatus.BLOCKED || unsafe) return null
@@ -75,7 +87,15 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
         pending = null
         if (!reset()) return quarantine()
         if (!allow) return CredentialStatus.DENIED
-        return status(prompt.kind)
+        if(status(prompt.kind)==CredentialStatus.BLOCKED) return CredentialStatus.BLOCKED
+        val result=try {platform.enable(prompt.kind)} catch (_:RuntimeException) {CredentialStatus.PROVIDER_UNAVAILABLE}
+        if(result==CredentialStatus.AUTOFILL_ENABLED && prompt.kind==SiteCredential.AUTOFILL ||
+            result==CredentialStatus.PASSKEY_ENABLED && prompt.kind==SiteCredential.PASSKEY) {
+            active=prompt.kind
+            return result
+        }
+        if(!reset()) return quarantine()
+        return result
     }
 
     // Before navigation, on failure, background, tab switch, or explicit revocation.
@@ -98,7 +118,10 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
         null
     }
 
-    private fun reset() = try { platform.disable() } catch (_: RuntimeException) { false }
+    private fun reset():Boolean {
+        active=null
+        return try { platform.disable() } catch (_: RuntimeException) { false }
+    }
 
     private fun quarantine(): CredentialStatus {
         unsafe = true
@@ -124,7 +147,8 @@ internal fun credentialOrigin(url: String?): String? {
 }
 
 /** Fresh per tab. OS form data never enters translation, model or memory APIs. */
-internal class CredentialWebView(context:Context,profile:PrivateProfileLease?=null) : WebView(context) {
+internal class CredentialWebView(context:Context,private val profile:PrivateProfileLease?=null) : WebView(context) {
+    private var autofillOrigin:String?=null
     init {
         try {profile?.attach(this)}
         catch(e:RuntimeException) {
@@ -142,24 +166,57 @@ internal class CredentialWebView(context:Context,profile:PrivateProfileLease?=nu
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     }
 
-    private fun secureSite(): String? {
-        if (!isAttachedToWindow || !isShown || !hasWindowFocus() || certificate == null ||
+    private fun secureSite(requireFocus:Boolean=true): String? {
+        if (profile!=null || !isAttachedToWindow || !isShown || requireFocus && !hasWindowFocus() || certificate == null ||
             settings.blockNetworkLoads || settings.mixedContentMode != WebSettings.MIXED_CONTENT_NEVER_ALLOW)
             return null
         return credentialOrigin(url)
     }
 
-    // Manual Autofill can include excluded views. Export no virtual nodes and
-    // discard late OS deliveries without inspecting or retaining their contents.
-    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) = Unit
-    override fun autofill(values: SparseArray<AutofillValue>) = Unit
+    // The WebView framework supplies the real virtual form/frame web-domain
+    // metadata to the user's OS-selected service. No custom JS or credential
+    // parsing, no copy to application memory, no model/tool access.
+    override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+        if(autofillOrigin!=null && autofillOrigin==secureSite()) super.onProvideAutofillVirtualStructure(structure,flags)
+    }
+    override fun autofill(values: SparseArray<AutofillValue>) {
+        // Provider authentication can temporarily obscure the activity. A late
+        // platform delivery is allowed only on the same attached HTTPS document;
+        // navigation/disposal clears autofillOrigin before a different page loads.
+        if(autofillOrigin!=null && autofillOrigin==secureSite(requireFocus=false)) super.autofill(values)
+    }
 
     val credentials = SiteCredentialBroker(object : CredentialPlatform {
         override fun liveOrigin() = secureSite()
 
+        override fun enable(kind:SiteCredential):CredentialStatus {
+            val site=secureSite() ?: return CredentialStatus.BLOCKED
+            return when(kind) {
+                SiteCredential.AUTOFILL -> {
+                    val service=context.getSystemService(android.view.autofill.AutofillManager::class.java)
+                    if(service?.isEnabled!=true) CredentialStatus.PROVIDER_UNAVAILABLE else {
+                        autofillOrigin=site
+                        importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_YES
+                        CredentialStatus.AUTOFILL_ENABLED
+                    }
+                }
+                SiteCredential.PASSKEY -> {
+                    if(Build.VERSION.SDK_INT<34 || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION))
+                        CredentialStatus.PROVIDER_UNAVAILABLE
+                    else {
+                        // The credential provider independently authorizes the browser
+                        // package/signing certificate and the WebAuthn relying party.
+                        WebSettingsCompat.setWebAuthenticationSupport(settings,WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
+                        if(WebSettingsCompat.getWebAuthenticationSupport(settings)==WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
+                            CredentialStatus.PASSKEY_ENABLED else CredentialStatus.PROVIDER_UNAVAILABLE
+                    }
+                }
+            }
+        }
         override fun disable(): Boolean {
+            autofillOrigin=null
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            // Fresh WebViews default to NONE. Never enable app or browser mode.
+            // Navigation/retirement returns the platform setting to NONE.
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) return true
             WebSettingsCompat.setWebAuthenticationSupport(settings,
                 WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_NONE)

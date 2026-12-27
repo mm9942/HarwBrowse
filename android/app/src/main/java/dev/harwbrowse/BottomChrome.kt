@@ -202,8 +202,9 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
                 if (!home && !fixture)
                     MenuRow("translate",if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen") {action("translate")}
                 if (!home && !fixture && canSave) {
-                    MenuRow("settings","Android-Autofill · gesperrt") {action("autofill")}
-                    MenuRow("settings","Passkeys · gesperrt") {action("passkey")}
+                    MenuRow("settings","Autofill für diese Seite aktivieren") {action("autofill")}
+                    MenuRow("settings","Passkeys für diese Seite aktivieren") {action("passkey")}
+                    MenuRow("settings","Passwortmanager auswählen") {action("credentialSettings")}
                     MenuRow("close","Seitenfreigaben widerrufen") {action("revoke")}
                 }
                 items.forEach { (icon,title,route) ->

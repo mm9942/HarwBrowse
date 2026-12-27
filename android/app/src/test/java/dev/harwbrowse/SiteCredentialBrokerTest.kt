@@ -22,6 +22,39 @@ class SiteCredentialBrokerTest {
     }
     private val broker = SiteCredentialBroker(platform)
 
+    @Test fun nativeProviderRouteRequiresExplicitCurrentDocumentAndRevokes() {
+        var enabled:SiteCredential?=null
+        val native=SiteCredentialBroker(object:CredentialPlatform {
+            override fun liveOrigin()=live
+            override fun disable():Boolean {enabled=null;return true}
+            override fun enable(kind:SiteCredential):CredentialStatus {
+                enabled=kind
+                return if(kind==AUTOFILL) AUTOFILL_ENABLED else PASSKEY_ENABLED
+            }
+        })
+        assertNull(native.prompt(AUTOFILL))
+        assertNull(native.commit(page))
+        val first=native.prompt(AUTOFILL)!!
+        assertEquals(AUTOFILL_ENABLED,native.respond(first,true))
+        assertEquals(AUTOFILL,native.active)
+        assertEquals(AUTOFILL,enabled)
+        assertEquals(EXPIRED,native.respond(first,true))
+        native.invalidate()
+        assertNull(native.active)
+        assertNull(enabled)
+        native.commit(page)
+        val second=native.prompt(PASSKEY)!!
+        live="https://other.example"
+        assertEquals(BLOCKED,native.respond(second,true))
+        assertNull(enabled)
+        live=site
+        native.commit(page)
+        assertEquals(PASSKEY_ENABLED,native.respond(native.prompt(PASSKEY)!!,true))
+        native.commit(page)
+        assertNull(native.active)
+        assertNull(enabled)
+    }
+
     @Test fun originUsesAuthorityOnly() {
         assertEquals(site, credentialOrigin("HTTPS://SHOP.EXAMPLE:443/a?secret#fragment"))
         assertEquals("$site:8443", credentialOrigin("$site:8443/path"))
