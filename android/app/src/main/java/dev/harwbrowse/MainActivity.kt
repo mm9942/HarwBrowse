@@ -145,7 +145,12 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         return true
     }
     fun cancelPlan(run:ForegroundPageReview) {
-        if(planSession!==run || article?.state==WorldState.Applied) return
+        if(planSession!==run) return
+        if(run is HarwLocalPagePlan && article?.hasConfirmedUndo==true) {
+            run.stopForUndo()
+            return
+        }
+        if(article?.state==WorldState.Applied) return
         val uncertain=article?.state in listOf(WorldState.Applying,WorldState.Restoring)
         dropArticle()
         Toast.makeText(context,if(uncertain) "Änderung unklar. Keine Wiederholung."

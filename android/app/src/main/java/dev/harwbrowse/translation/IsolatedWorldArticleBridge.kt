@@ -31,7 +31,8 @@ internal data class WorldGrant(
     val navigation: String, val url: String, val origin: String, val surface: EngineSlot,
     val permit: String, val revision: Long, val memory: ScopeStore.Key, val route: TranslationRoute,
     val publicArticle: Boolean, val scriptsAllowed: Boolean, val privacyAllows: Boolean,
-    val captureAllowed: Boolean, val shareWithPage: Boolean, val restoreAllowed: Boolean
+    val captureAllowed: Boolean, val shareWithPage: Boolean, val restoreAllowed: Boolean,
+    val loadedDocument: Boolean = false
 )
 
 internal enum class WorldState { NativePanel, Checking, Waiting, Ready, Reading, Review, Applying,
@@ -48,7 +49,8 @@ internal object WorldPolicy {
             g.navigation.isBlank() || g.permit.isBlank() || g.revision < 0 ||
             g.surface.surfaceRef.isBlank() || g.url.length !in 1..2048 ||
             directOrigin(g.url) != g.origin) return false
-        return dev.harwbrowse.ArticleApproval.eligibleForRoute(g.url,g.origin,g.route.destination.route)
+        return (!g.loadedDocument || g.route.destination.route==HARW_LOCAL_ROUTE) &&
+            dev.harwbrowse.ArticleApproval.eligibleForRoute(g.url,g.origin,g.route.destination.route)
     }
 
     fun eligibleUrl(url:String,origin:String):Boolean {
@@ -272,10 +274,21 @@ internal class IsolatedWorldArticleBridge private constructor(
 
     // A plan grant can only read once, through the foreground-only path.
     private var planBounds:PlanBounds?=null
+    private var documentPlan=false
     fun capturePlan(bounds:PlanBounds, done:(WorldState)->Unit) {
-        if(state!=WorldState.Ready || planBounds!=null || !foregroundLiteralRoute(current()?.route?.destination?.route))
+        if(state!=WorldState.Ready || planBounds!=null || documentPlan || current()?.loadedDocument==true || !foregroundLiteralRoute(current()?.route?.destination?.route))
             return done(WorldState.Stale)
         planBounds=bounds
+        readVisible(0,16,done)
+    }
+
+    /** Distinct local document scope, never enabled for a visible-excerpt grant. */
+    fun captureDocument(done:(WorldState)->Unit) {
+        val g=current()
+        if(g?.loadedDocument!=true || g.route.destination.route!=HARW_LOCAL_ROUTE || planBounds!=null ||
+            (if(documentPlan) state!=WorldState.Applied || !moreInQueue || sections !in 1 until 32
+             else state!=WorldState.Ready || sections!=0)) return done(WorldState.Stale)
+        documentPlan=true
         readVisible(0,16,done)
     }
 
@@ -287,12 +300,13 @@ internal class IsolatedWorldArticleBridge private constructor(
 
     private fun readVisible(ordinal:Int,count:Int,done:(WorldState)->Unit) {
         val g = current()
-        if (g == null || g.navigation != navigation || g.surface.surfaceRef != surfaceRef || g.url != url || ordinal !in 0..31 || count !in 1..(if(planBounds!=null)16 else 8)) {
+        if (g == null || g.navigation != navigation || g.surface.surfaceRef != surfaceRef || g.url != url || ordinal !in 0..31 || count !in 1..(if(planBounds!=null || documentPlan)16 else 8)) {
             invalidate()
             return done(state)
         }
         val plan=foregroundLiteralRoute(g.route.destination.route)
-        if(plan!=(planBounds!=null) || plan && (sections!=0 || ordinal!=0)) {
+        if(plan!=(planBounds!=null || documentPlan) || g.loadedDocument!=documentPlan ||
+            plan && (ordinal!=0 || !documentPlan && sections!=0)) {
             invalidate()
             return done(state)
         }
@@ -302,10 +316,11 @@ internal class IsolatedWorldArticleBridge private constructor(
             return done(state)
         }
         state = WorldState.Reading
+        val projection=if(documentPlan) -1 else planBounds?.heightPermille ?: 0
         execute(WorldCode.command(key, "read", url, JSONArray().put(ordinal).put(count).put(anchor)
-            .put(planBounds?.heightPermille ?: 0).put(permitsSiteUi(g))
+            .put(projection).put(permitsSiteUi(g))
             .put(g.route.destination.route=="https://api.openai.com/v1/responses" && permitsSiteUi(g))), done) { row ->
-            if (row.length()!=4 || row.get(0)!=key || row.get(2)!=(planBounds?.heightPermille ?: 0))
+            if (row.length()!=4 || row.get(0)!=key || row.get(2)!=projection)
                 return@execute WorldState.NativePanel
             moreInQueue=row.get(3) as Boolean
             val rows=row.getJSONArray(1)
@@ -688,7 +703,8 @@ internal object WorldCode {
       if (location.href !== target) return;
       const doc = document, initial = location.href;
       let dead = false, plan = null, ceiling = 0, viewport = null;
-      let directLayout = false;
+      let directLayout = false, scanTruncated = false;
+      const wholeDocument = () => ceiling === -1;
       function frame() {
         const v=window.visualViewport;
         if (!v || v.scale!==1 || v.offsetTop!==0 || v.offsetLeft!==0 ||
@@ -703,28 +719,29 @@ internal object WorldCode {
         old.observer?.disconnect();
         globalThis.HarwArticleSignal.postMessage('expired:' + old.key);
       };
-      const moved = () => { if(ceiling && !plan?.applied) expire(); };
+      const moved = () => { if(ceiling && !wholeDocument() && !plan?.applied) expire(); };
       for (const event of ['pagehide','popstate','hashchange']) {
         window.addEventListener(event, expire, {once:true, capture:true});
       }
       const deny = 'form,input,textarea,select,option,label,script,style,noscript,template,iframe,frame,object,embed,svg,math,canvas,dialog,fieldset,code,pre,ruby,[data-sensitive],[aria-live],[disabled],[hidden],[inert],[contenteditable],[aria-hidden],[translate=no],[data-private],[autocomplete],[tabindex],[aria-modal=true],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]';
       function role(p) {
-        if (!p || p.matches('[aria-label],[aria-labelledby]')) return null;
+        if (!p || (!wholeDocument() && p.matches('[aria-label],[aria-labelledby]'))) return null;
         if (!p.closest('a,button')) {
           if (p.matches('p')) return 'p';
           if (p.matches('h1,h2,h3,h4,h5,h6')) return 'h';
           if (p.matches('article footnote,article aside > small,main aside > small')) return 'note';
         }
         if (p.closest('p,h1,h2,h3,h4,h5,h6')) return null;
-        if (p.matches('button[type="button"]') && !p.form && !p.hasAttribute('form') &&
-            p.closest('nav,menu,header,footer')) return 'button';
+        if ((wholeDocument()?p.matches('button'):p.matches('button[type="button"]')) && !p.form && !p.hasAttribute('form') &&
+            (wholeDocument() || p.closest('nav,menu,header,footer'))) return 'button';
         if (p.matches('a[href],menu > li') && !p.closest('button'))
           return p.closest('menu') ? 'menu' : p.closest('nav,header,footer') ? 'nav' :
-            ceiling && p.closest('main,article,[role=main],[role=article]') ? 'label' : null;
+            ceiling && (wholeDocument() || p.closest('main,article,[role=main],[role=article]')) ? 'label' : null;
         // For the reviewed foreground dialect, a leaf block in a semantic
         // content region is prose even if a site uses div/list markup.
         if (ceiling && p.matches('div,li,dt,dd,span') && !p.children.length &&
-            !p.closest('a,button') && p.closest('main,article,[role=main],[role=article]')) return 'p';
+            !p.closest('a,button') && (wholeDocument() || p.closest('main,article,[role=main],[role=article]')))
+          return wholeDocument() && p.matches('span,dt,dd') ? 'label' : 'p';
         return null;
       }
       // Keep incidental HTML indentation in the isolated document. The native
@@ -750,8 +767,8 @@ internal object WorldCode {
         const layout=edges(node,block);
         const source=layout ? layout.source : node.data;
         if (!p || (!block && p.childNodes.length !== 1) || p.isContentEditable || p.closest(deny) ||
-            (block ? (p!==block && p.parentElement!==block || !role(block) ||
-                p.matches('[aria-label],[aria-labelledby]')) : !role(p)) ||
+            (block ? ((wholeDocument()?!block.contains(p):p!==block && p.parentElement!==block) || !role(block) ||
+                (!wholeDocument() && p.matches('[aria-label],[aria-labelledby]'))) : !role(p)) ||
             !source.trim() ||
             /[<@>\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|(?:\d[ -]?){4}|[a-z0-9_-]{32}|password|passcode|secret|token|credential|otp|iban|credit card|https?:\/\//i.test(source)) return false;
         let depth = 0;
@@ -774,7 +791,7 @@ internal object WorldCode {
         for (const b of boxes) {
           if (!(b.width>0 && b.height>0 && b.left>=0 && b.right<=innerWidth &&
                 b.top+scrollY>=0 && b.bottom+scrollY<=doc.documentElement.scrollHeight+1)) return false;
-          if (ceiling) {
+          if (ceiling>0) {
             const v=window.visualViewport;
             if (!v || frame()!==viewport || b.top<0 || b.bottom>Math.min(v.height,innerHeight)*ceiling/1000 ||
                 b.right>v.width || b.width<1 || b.height<1) return false;
@@ -784,8 +801,9 @@ internal object WorldCode {
                 if(doc.elementFromPoint(x,y)!==p) return false;
           }
           const top=Math.max(0,b.top), bottom=Math.min(innerHeight,b.bottom);
-          if (bottom>top) {
-            if(doc.elementFromPoint(b.left+b.width/2,(top+bottom)/2)!==p) return false;
+          if (bottom>top && (!wholeDocument() || bottom-top>=1)) {
+            const hit=doc.elementFromPoint(b.left+b.width/2,(top+bottom)/2);
+            if(hit!==p && !(wholeDocument() && hit && block && block.contains(hit) && hit.contains(p))) return false;
           } else {
             for(let a=p;a && a!==doc.documentElement;a=a.parentElement) {
               const style=getComputedStyle(a);
@@ -801,7 +819,8 @@ internal object WorldCode {
       function queue(width) {
         const walker=doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
         const near=[], later=[];
-        for(let i=0;i<4096;i++) {
+        let scanned=0;
+        for(;scanned<4096;scanned++) {
           const node=walker.nextNode();
           if(!node) break;
           // Treat a one-level text wrapper inside an existing eligible control
@@ -820,7 +839,19 @@ internal object WorldCode {
             const ui=semantic==='nav'||semantic==='menu'||semantic==='button'||semantic==='label';
             // Decorative icons are kept in the renderer; they are not literals.
             // A foreground UI control still admits exactly one visible text leaf.
-            const children=Array.from(block.childNodes).filter(c=>!(ceiling && ui && c.nodeType===1 &&
+            let children;
+            if(wholeDocument()) {
+              children=[];
+              function inlineLeaves(c,depth) {
+                if(children.length>32 || depth>5) {children.push(null);return;}
+                if(c.nodeType===3) {children.push(c);return;}
+                if(c.nodeType!==1) {children.push(null);return;}
+                if(ui && c.matches('svg,img')) return;
+                if(c.matches(deny) || !c.matches(inline+',small,abbr,sub,sup')) {children.push(null);return;}
+                for(const child of c.childNodes) inlineLeaves(child,depth+1);
+              }
+              for(const child of block.childNodes) inlineLeaves(child,0);
+            } else children=Array.from(block.childNodes).filter(c=>!(ceiling && ui && c.nodeType===1 &&
               c.matches('svg,img') && !c.matches('[aria-label],[aria-labelledby]'))).map(c=>c.nodeType===3 ? c :
               c.nodeType===1 && c.matches(inline) && !c.matches('[aria-label],[aria-labelledby]') &&
                 c.childNodes.length===1 && c.firstChild.nodeType===3 ? c.firstChild : null);
@@ -840,13 +871,15 @@ internal object WorldCode {
           const bucket=bounds.bottom>0 && bounds.top<innerHeight ? near : later;
           bucket.push({members,block});
         }
+        if(wholeDocument()) scanTruncated=scanned===4096 && walker.nextNode()!==null;
         // Stable native slot numbers follow frozen viewport priority and DOM
         // order inside each tier. Never renumber after translated text reflows.
         let first=1;
         return near.concat(later).map(group=>{
           const id=first;
           first+=group.members.length;
-          return {...group,id};
+          return {...group,id,originalKind:role(group.block||group.members[0].parentElement),
+            original:group.members.map(n=>({raw:n.data,parent:n.parentElement}))};
         });
       }
       function run([key, op, url, arg, after]) {
@@ -856,12 +889,13 @@ internal object WorldCode {
         if (op === 'read' && doc.body) {
           if (key!==generation) return [];
           const [start,limit,anchor,bound,allowUi,layout=false]=arg;
-          if (typeof allowUi!=='boolean' || !Number.isInteger(bound) || ceiling ||
+          if (typeof allowUi!=='boolean' || !Number.isInteger(bound) || (ceiling && !(wholeDocument() && bound===-1)) ||
               typeof layout!=='boolean' || (layout && (bound!==0 || !allowUi)) ||
               (plan && layout!==directLayout)) return [];
           directLayout=layout;
           if (bound!==0) {
-            if (plan || start || anchor || bound<50 || bound>990) return [];
+            if (bound!==-1 && (plan || start || anchor || bound<50 || bound>990)) return [];
+            if (bound===-1 && (start || (!plan && anchor))) return [];
             // Public foreground literal admission is per visible node, not per
             // page. An unrelated search box, hidden form or iframe must not
             // suppress the content IR. Never capture fields, frames or private
@@ -871,28 +905,36 @@ internal object WorldCode {
                     const r=e.getBoundingClientRect(),s=getComputedStyle(e);
                     return s.display!=='none' && s.visibility==='visible' && r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight;
                 })) return [];
-            viewport=frame();
-            if(!viewport) return [];
-            ceiling=bound;
-            for(const source of [window,window.visualViewport])
-              for(const event of ['resize','scroll'])
-                source.addEventListener(event, moved, {once:true,capture:true});
-            doc.addEventListener('visibilitychange',moved,{once:true,capture:true});
+            if(!plan) {
+              viewport=frame();
+              if(!viewport) return [];
+              ceiling=bound;
+              if(!wholeDocument()) {
+                for(const source of [window,window.visualViewport])
+                  for(const event of ['resize','scroll'])
+                    source.addEventListener(event, moved, {once:true,capture:true});
+                doc.addEventListener('visibilitychange',moved,{once:true,capture:true});
+              }
+            }
           }
           if (plan ? (!plan.applied || plan.key!==key || plan.anchor!==anchor ||
-              plan.observer.takeRecords().length || plan.history.length+plan.nodes.length>=64)
+              plan.observer.takeRecords().length || (!wholeDocument() && plan.history.length+plan.nodes.length>=64))
               : anchor!==0) return [];
           if (!ceiling && doc.querySelector('input[type=password],input[autocomplete],textarea,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')) return [];
           const ordered=plan ? plan.ordered : queue(limit);
           const nodes=[], rows=[];
           let ordinal=0, size=0;
-          for (const {members,block,id} of ordered) {
-            if (id<=anchor || members.some(n=>!visible(n,block))) continue;
+          for (const {members,block,id,original,originalKind} of ordered) {
+            if (id<=anchor) continue;
+            if(wholeDocument() && members.some((n,i)=>n.data!==original[i].raw || n.parentElement!==original[i].parent || !n.isConnected)) return [];
+            if(members.some(n=>!visible(n,block))) { if(wholeDocument()) return []; else continue; }
             const kind=role(block || members[0].parentElement);
+            if(wholeDocument() && kind!==originalKind) return [];
             const ui=k=>k==='nav'||k==='menu'||k==='button'||k==='label';
             if (!kind || (!allowUi && ui(kind)) || ordinal++<start) continue;
             const count=members.length;
             if (id+count-1>4096 || nodes.length+count>limit ||
+                (wholeDocument() && (plan?plan.history.length+plan.nodes.length:0)+nodes.length+count>512) ||
                 (size+=members.reduce((sum,n)=>sum+n.length,0))>4096) break;
             if (!ceiling && nodes.length && ui(nodes[0].kind)!==ui(kind)) break;
             for(const [offset,node] of members.entries()) {
@@ -904,7 +946,7 @@ internal object WorldCode {
               rows.push([source,id+offset,kind,id]);
             }
           }
-          if (!nodes.length) return [key,[],ceiling,ordered.some(group=>group.id>anchor)];
+          if (!nodes.length) return [key,[],ceiling,scanTruncated || ordered.some(group=>group.id>anchor)];
           const history=plan ? plan.history.concat(plan.nodes) : [];
           const observer=plan ? plan.observer : new MutationObserver(expire);
           if (ceiling) {
@@ -921,7 +963,7 @@ internal object WorldCode {
               observer.observe(a,{attributes:true});
           } else observer.observe(doc,{subtree:true,characterData:true,childList:true,attributes:true});
           plan={key,nodes,ordered,history,previous:anchor,anchor:rows[rows.length-1][1],observer,applied:false};
-          return [key,rows,ceiling,ordered.some(group=>group.id>plan.anchor)];
+          return [key,rows,ceiling,scanTruncated || ordered.some(group=>group.id>plan.anchor)];
         }
         if (op==='undoHistory') {
           if (!plan || plan.key!==key || plan.applied || plan.previous!==arg ||

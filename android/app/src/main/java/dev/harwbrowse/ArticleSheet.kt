@@ -311,7 +311,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 else bridge.restoreEarlier(finished)
             }
         }) else null,
-        reviewLabel=if(localMode) "Übersetzung vorbereiten" else if(planChoice!=null) "Ausschnitt wählen" else null,
+        reviewLabel=if(localMode) "Ganze Seite vorbereiten" else if(planChoice!=null) "Ausschnitt wählen" else null,
         directConsent=if(localMode || planChoice!=null) null else "Ich darf die geladenen öffentlichen Texte und Menüs auch außerhalb des Bildschirms an OpenAI senden.$grouping Die Website sieht die Übersetzung. Für diese Seite bis zu 3 Minuten, höchstens 8 Anfragen mit je 2.048 Ausgabetoken."+estimate,
         directStatus=display,stopDirect=if(inProgress) ::stop else null,
         jobMenu=if(!activeVisit || visit==null) ({

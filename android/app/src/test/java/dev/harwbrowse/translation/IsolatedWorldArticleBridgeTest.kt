@@ -64,6 +64,16 @@ class IsolatedWorldArticleBridgeTest {
         check(!WorldPolicy.matches(grant, restoreOnly.copy(restoreAllowed = false), true))
     }
 
+    @Test fun wholeDocumentScopeCannotBeAcquiredFromAnExcerptOrUnrelatedRoute() {
+        val local=grant.copy(route=grant.route.copy(destination=grant.route.destination.copy(route=HARW_LOCAL_ROUTE)))
+        val document=local.copy(loadedDocument=true)
+        check(WorldPolicy.allowed(document))
+        check(!WorldPolicy.matches(local,document,false))
+        check(!WorldPolicy.matches(document,local,true))
+        check(!WorldPolicy.allowed(grant.copy(loadedDocument=true)))
+        check(!WorldPolicy.allowed(document.copy(route=document.route.copy(destination=document.route.destination.copy(route=PLAN_ROUTE)))))
+    }
+
     @Test fun dataCannotSelectExecutableCode() {
         val hostile = "');location.href='x';//"
         val command = WorldCode.command("key", "apply", url, "source", hostile)
