@@ -45,7 +45,7 @@ internal fun BrowserDock(state:Dock,origin:String,address:String,count:Int,back:
         return
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val stacked=maxWidth<540.dp
+        val compact=maxWidth<540.dp
         val side=if(maxWidth<=360.dp) 10.dp else 12.dp
         Surface(color=colors.surfaceContainerLow,modifier=Modifier.fillMaxWidth()) {
             Column(horizontalAlignment=Alignment.CenterHorizontally) {
@@ -55,25 +55,20 @@ internal fun BrowserDock(state:Dock,origin:String,address:String,count:Int,back:
                     if(state==Dock.Address) {
                         AddressEditor(address,navigate) {action("dismiss")}
                     } else {
-                        if(stacked) {
-                            AddressPill(origin,Modifier.fillMaxWidth()) {action("address")}
-                            Spacer(Modifier.height(4.dp))
-                        }
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
-                            horizontalArrangement=Arrangement.spacedBy(if(stacked) 0.dp else 4.dp)) {
-                            ActionIcon("plus","Neuer Tab",canOpen) {action("new")}
-                            if(!stacked) AddressPill(origin,Modifier.weight(1f)) {action("address")}
-                            ActionIcon("back","Zurück",back) {action("back")}
-                            ActionIcon("forward","Vor",forward) {action("forward")}
-                            if(stacked) Spacer(Modifier.weight(1f))
-                            IconButton({action("tabs")},Modifier.size(48.dp).semantics {contentDescription="Tabs";stateDescription="$count Tabs"}) {
+                            horizontalArrangement=Arrangement.spacedBy(if(compact) 2.dp else 4.dp)) {
+                            DockIcon("plus","Neuer Tab",canOpen,compact) {action("new")}
+                            AddressPill(origin,Modifier.weight(1f),{action("address")},{action("siteInfo")})
+                            DockIcon("back","Zurück",back,compact) {action("back")}
+                            DockIcon("forward","Vor",forward,compact) {action("forward")}
+                            IconButton({action("tabs")},Modifier.width(if(compact)42.dp else 48.dp).height(48.dp).semantics {contentDescription="Tabs";stateDescription="$count Tabs"}) {
                                 Box(Modifier.size(25.dp).border(1.8.dp,colors.primary,RoundedCornerShape(6.dp)),
                                     contentAlignment=Alignment.Center) {
                                     Text("$count",color=colors.primary,fontSize=(13f/LocalDensity.current.fontScale).sp,
                                         lineHeight=(18f/LocalDensity.current.fontScale).sp)
                                 }
                             }
-                            IconButton({action("quick")},Modifier.size(48.dp).semantics {contentDescription="Menü"}) {
+                            IconButton({action("quick")},Modifier.width(if(compact)44.dp else 48.dp).height(48.dp).semantics {contentDescription="Menü"}) {
                                 val active=state==Dock.Quick || state==Dock.More
                                 Box(Modifier.size(42.dp).background(if(active) colors.primary else colors.primaryContainer,CircleShape),
                                     contentAlignment=Alignment.Center) {
@@ -89,20 +84,38 @@ internal fun BrowserDock(state:Dock,origin:String,address:String,count:Int,back:
 }
 
 @Composable
-private fun AddressPill(origin:String,modifier:Modifier,open:()->Unit) {
+private fun DockIcon(icon:String,label:String,enabled:Boolean,compact:Boolean,action:()->Unit) {
+    IconButton(action,Modifier.width(if(compact)39.dp else 48.dp).height(48.dp)
+        .semantics{contentDescription=label},enabled=enabled) {Glyph(icon,Modifier.size(21.dp))}
+}
+
+@Composable
+private fun AddressPill(origin:String,modifier:Modifier,open:()->Unit,site:()->Unit) {
     val colors=MaterialTheme.colorScheme
+    val hasSite=directOrigin(origin)==origin
     Row(modifier.heightIn(min=52.dp).clip(CircleShape)
-        .background(colors.surfaceContainer).border(1.dp,colors.outlineVariant,CircleShape)
-        .semantics {contentDescription="Adresse"}.clickable(onClick=open)
-        .padding(horizontal=16.dp,vertical=8.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        if(origin.isBlank()) CompositionLocalProvider(LocalContentColor provides colors.onSurfaceVariant) {
-            Glyph("search",Modifier.size(20.dp))
+        .background(colors.surfaceContainer).border(1.dp,colors.outlineVariant,CircleShape),
+        verticalAlignment=Alignment.CenterVertically) {
+        if(hasSite) {
+            IconButton(site,Modifier.width(38.dp).height(48.dp)
+                .semantics{contentDescription="Website-Informationen"}) {
+                CompositionLocalProvider(LocalContentColor provides colors.onSurfaceVariant) {
+                    Glyph("settings",Modifier.size(19.dp))
+                }
+            }
         }
-        Text(origin.removePrefix("https://").ifBlank {"Adresse"},Modifier.weight(1f),
-            style=MaterialTheme.typography.bodyLarge,
-            color=if(origin.isBlank()) colors.onSurfaceVariant else colors.onSurface,
-            maxLines=1,overflow=TextOverflow.Ellipsis)
+        Row(Modifier.weight(1f).heightIn(min=52.dp)
+            .semantics{contentDescription="Adresse"}.clickable(onClick=open)
+            .padding(start=if(hasSite)2.dp else 10.dp,end=8.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            if(origin.isBlank()) CompositionLocalProvider(LocalContentColor provides colors.onSurfaceVariant) {
+                Glyph("search",Modifier.size(18.dp))
+            }
+            Text(origin.removePrefix("https://").ifBlank {"Adresse"},Modifier.weight(1f),
+                style=MaterialTheme.typography.bodyMedium,
+                color=if(origin.isBlank())colors.onSurfaceVariant else colors.onSurface,
+                maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -151,7 +164,7 @@ internal fun MenuRow(icon:String,label:String,enabled:Boolean=true,action:()->Un
 
 @Composable
 internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,saved:Boolean,
-                                 canClose:Boolean,canDemo:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,action:(String)->Unit) {
+                                 canClose:Boolean,canDemo:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,back:Boolean,forward:Boolean,action:(String)->Unit) {
     val colors=MaterialTheme.colorScheme
     val items=if(quick) buildList {
         if(!home) {
@@ -163,6 +176,7 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
         if(!home) add(Triple("translate",if(fixture)"Lokale Beispielseite" else if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen",if(fixture)"fixture" else "translate"))
         add(Triple("more","Erweitertes Menü","more"))
     } else listOf(
+        Triple("back","Zurück","back"),Triple("forward","Vor","forward"),
         Triple("home","Startseite","home"),Triple("tabs","Tabs verwalten","manage"),
         Triple("star","Favoriten","favorites"),Triple("history","Verlauf","history"),
         mode.chatMenuItem(),
@@ -193,7 +207,7 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
                     MenuRow("close","Seitenfreigaben widerrufen") {action("revoke")}
                 }
                 items.forEach { (icon,title,route) ->
-                    MenuRow(icon,title,route!="close" || canClose) {action(route)}
+                    MenuRow(icon,title,when(route) {"close"->canClose;"back"->back;"forward"->forward;else->true}) {action(route)}
                 }
             }
         }

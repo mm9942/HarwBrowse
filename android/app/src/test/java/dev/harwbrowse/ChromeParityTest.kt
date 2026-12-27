@@ -19,15 +19,14 @@ class ChromeParityTest {
         listOf("Geräteliste löschen","Ersetzen","Ausblenden","Verlauf dieser Sitzung","Noch keine Lesezeichen")
             .forEach {ui.onNodeWithText(it).assertDoesNotExist()}
         val controls=listOf("Neuer Tab","Adresse","Zurück","Vor","Tabs","Menü").map {
-            ui.onNodeWithContentDescription(it).assertIsDisplayed().assertWidthIsAtLeast(48.dp)
+            ui.onNodeWithContentDescription(it).assertIsDisplayed()
+                .assertWidthIsAtLeast(if(it=="Adresse") 80.dp else 38.dp)
                 .assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
         }
-        val address=controls[1]
-        val icons=controls.filterIndexed {i,_->i!=1}
-        check(icons.zipWithNext().all {(a,b)->a.right<=b.left && a.top==b.top})
-        check(address.bottom<=icons.first().top)
-        check(address.left<=icons.first().left && address.right>=icons.last().right)
+        check(controls.zipWithNext().all {(a,b)->a.right<=b.left &&
+            kotlin.math.abs(a.center.y-b.center.y)<=1f})
         ui.onNodeWithContentDescription("Adresse").assertHeightIsAtLeast(52.dp)
+        ui.onNodeWithContentDescription("Website-Informationen").assertDoesNotExist()
         ui.onNodeWithContentDescription("Adresse").performClick()
         ui.onNodeWithContentDescription("Vollständige Adresse").assertIsFocused()
         ui.onNode(hasSetTextAction()).performTextInput("http://sample.onion")

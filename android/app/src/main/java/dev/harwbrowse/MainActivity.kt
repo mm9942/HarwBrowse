@@ -108,6 +108,14 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         !view.settings.blockNetworkLoads && view.isShown && view.hasWindowFocus() &&
         view.certificate!=null && view.url==url && address==url && committedUrl==url &&
         directOrigin(url)==origin
+    fun sitePrivacy(expected:EngineSlot):SitePrivacySnapshot? {
+        if(closed || demo || discarded || expected!==slot || directOrigin(address)!=origin) return null
+        val site=PrivacySite.parse(origin.removePrefix("https://"))?.takeIf{it.origin==origin} ?: return null
+        return SitePrivacySnapshot(site,
+            ready && !failed && committedUrl==address && view.url==address && view.certificate!=null,
+            runCatching {CookieManager.getInstance().acceptThirdPartyCookies(view)}.getOrNull(),
+            view.settings.javaScriptEnabled)
+    }
     private var planSession:VisiblePagePlan?=null
     var paired by mutableStateOf<ApprovedPageVisit?>(null)
         private set
@@ -803,6 +811,7 @@ class MainActivity : ComponentActivity() {
         var filter by remember {mutableStateOf("")}
         var confirmClear by remember {mutableStateOf(false)}
         var dataOpen by remember {mutableStateOf(false)}
+        var siteVisit by remember {mutableStateOf<Pair<Tab,EngineSlot>?>(null)}
         val home=!tab.demo && tab.address.isEmpty()
         val rows=tabs.mapIndexed { i,item ->
             TabRow(item.id,item.origin,item.title,i,item.selected,item.visits,item.pinned,item.category,item.topic,item.workLabel)
@@ -968,6 +977,14 @@ class MainActivity : ComponentActivity() {
                 "idle","dismiss" -> dismiss()
                 "expand" -> dock=Dock.Expanded
                 "address" -> dock=Dock.Address
+                "siteInfo" -> {
+                    val current=tab
+                    val expected=current.slot
+                    if(current.sitePrivacy(expected)!=null) {
+                        siteVisit=current to expected
+                        show("siteInfo")
+                    }
+                }
                 "back" -> {if(tab.back)tab.previous();dismiss()}
                 "forward" -> {if(tab.forward)tab.next();dismiss()}
                 "new","home" -> {
@@ -1057,7 +1074,10 @@ class MainActivity : ComponentActivity() {
                 !tab.busy -> {dispatch.invalidate();tab.previous()}
             }
         }
-        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        val screenInsets=if(immersive && page.isEmpty() && !chat)
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom)
+            else WindowInsets.safeDrawing
+        Box(Modifier.fillMaxSize().windowInsetsPadding(screenInsets).imePadding()) {
             when(page) {
                 "settings" -> SettingsHome({ route -> when(route) {
                     "storage" -> dataOpen=true
@@ -1173,7 +1193,7 @@ class MainActivity : ComponentActivity() {
                                 if(dock==Dock.Tabs) QuickTabSwitcher(tabs,tab,rows,grouped,sleeping,chatOpen,chat,::activate,::closeTab,::restore,::action)
                                 if(dock==Dock.Quick || dock==Dock.More)
                                     BrowserMenu(dock==Dock.Quick,home,directOrigin(tab.origin)==tab.origin,
-                                        tab.origin in favorites,tabs.size>1 && !tab.busy,scripts,tab.demo,tab.article?.hasConfirmedUndo==true,mode,::action)
+                                        tab.origin in favorites,tabs.size>1 && !tab.busy,scripts,tab.demo,tab.article?.hasConfirmedUndo==true,mode,tab.back,tab.forward,::action)
                             }
                         }
                         if (!chat && !tab.sheet && dock == Dock.Address) key(tab.id, tab.slot) {
@@ -1240,7 +1260,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                else -> ScreenPage(preferenceItems.firstOrNull {it.first==page}?.third ?: "Einstellungen",::leavePage) {
+                else -> ScreenPage(if(page=="siteInfo")"Website-Informationen" else preferenceItems.firstOrNull {it.first==page}?.third ?: "Einstellungen",::leavePage) {
                     when(page) {
                         "tabs" -> {
                             PreferenceSwitch("Schnellansicht nach Domain gruppieren",grouped) {
@@ -1259,23 +1279,46 @@ class MainActivity : ComponentActivity() {
                             Text("Separate Kopie ohne Gruppen und Pins",style=MaterialTheme.typography.titleMedium)
                             SavedTabs(SavedItems.origins(tabs.map {it.origin}),tabs.size<8 && networkReady) {visit(it,true)}
                         }
+                        "siteInfo" -> {
+                            val selection=siteVisit
+                            val current=selection?.first
+                            val expected=selection?.second
+                            val snapshot=if(current!=null && current===tab && expected!=null) current.sitePrivacy(expected) else null
+                            if(snapshot==null || current==null || expected==null) Text("Website wurde gewechselt. Öffne die Informationen erneut.")
+                            else SitePrivacyPanel(snapshot,webData,
+                                current={tab===current && current.sitePrivacy(expected)?.sameAs(snapshot)==true && page=="siteInfo"},
+                                canOpen=tabs.size<8 && !tab.busy && networkReady,
+                                openWithoutScripts={
+                                    if(tab===current && current.sitePrivacy(expected)?.sameAs(snapshot)==true && tabs.size<8 && !tab.busy) {
+                                        open(false,disableScripts=true)
+                                        page=""
+                                        stack.clear()
+                                        siteVisit=null
+                                        visit(snapshot.site.origin)
+                                    }
+                                })
+                        }
                         "history" -> {
                             PreferenceSwitch("Verlauf dieser Sitzung",historyLog.enabled) {historyLog.enabled=it}
-                            FavoriteControls(applicationContext,historyLog.entries,Favorites.history) {origin->
+                            SavedOriginList(historyLog.entries.toList(),true,{visit(it,!home)}) {origin->
+                                historyLog.entries.forget(origin)
                                 ledger.forgetOrigin(origin)
                                 tabs.filter {it.origin==origin}.forEach {it.visits=0L;it.selected=0L}
                             }
                             MenuRow("close","Aufnahme stoppen und Sitzung leeren") {confirmClear=true}
-                            historyLog.entries.toList().forEach {url-> MenuRow("history",url){visit(url,!home)}}
-                        }
-                        "favorites" -> {
-                            FavoriteControls(applicationContext,favorites)
-                            favorites.toList().forEach {url->
-                                Row(verticalAlignment=Alignment.CenterVertically) {
-                                    TextButton({visit(url,!home)},Modifier.weight(1f)){Text(url)}
-                                    ActionIcon("close","Aus Sitzung entfernen") {favorites.remove(url)}
+                            SavedStorageDisclosure {
+                                FavoriteControls(applicationContext,historyLog.entries,Favorites.history) {origin->
+                                    ledger.forgetOrigin(origin)
+                                    tabs.filter {it.origin==origin}.forEach {it.visits=0L;it.selected=0L}
                                 }
                             }
+                        }
+                        "favorites" -> {
+                            SavedOriginList(favorites.toList(),false,{visit(it,!home)}) {origin-> favorites.remove(origin)}
+                            if(directOrigin(tab.origin)==tab.origin && tab.origin !in favorites && favorites.size<256) {
+                                MenuRow("star","Aktuelle Seite hinzufügen") {favorites.add(tab.origin)}
+                            }
+                            SavedStorageDisclosure {FavoriteControls(applicationContext,favorites)}
                         }
                         "home" -> {
                             OmniboxSettings(options)

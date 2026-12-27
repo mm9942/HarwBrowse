@@ -6,6 +6,16 @@ import org.junit.Test
 class PrivacyDataClearerTest {
     private val site = PrivacySite.parse("shop.example:8443")!!
 
+    @Test fun privacySnapshotRequiresSameOriginAndLivePolicy() {
+        val live = SitePrivacySnapshot(site,true,false,true)
+        assertTrue(live.sameAs(SitePrivacySnapshot(PrivacySite.parse("shop.example:8443")!!,true,false,true)))
+        assertFalse(live.sameAs(live.copy(site=PrivacySite.parse("shop.example")!!)))
+        assertFalse(live.sameAs(live.copy(site=PrivacySite.parse("other.example:8443")!!)))
+        assertFalse(live.sameAs(live.copy(verifiedHttps=false)))
+        assertFalse(live.sameAs(live.copy(thirdPartyCookies=null)))
+        assertFalse(live.sameAs(live.copy(scripts=false)))
+    }
+
     @Test fun siteScopeCannotFallBackToProfile() {
         for (kind in Erase.entries) {
             assertThrows(IllegalArgumentException::class.java) {

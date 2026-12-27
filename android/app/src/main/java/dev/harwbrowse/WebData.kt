@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 
 // WebView data is profile-wide. Share operation state across Activity recreation,
 // without retaining any Activity, site name, cookie contents or WebView instance.
@@ -139,4 +140,73 @@ internal fun WebDataDialog(state:WebData,close:()->Unit) {
             Text(state.result)
             Text("Offene Seiten können erneut Daten anlegen. Verlauf, Favoriten, Entwürfe und gespeicherte Tabs bleiben separat.")
         }},confirmButton={TextButton(close) {Text("Fertig")}})
+}
+
+/** Only configuration and main-frame transport evidence, never cookie values. */
+internal data class SitePrivacySnapshot(
+    val site:PrivacySite,
+    val verifiedHttps:Boolean,
+    val thirdPartyCookies:Boolean?,
+    val scripts:Boolean
+) {
+    fun sameAs(other:SitePrivacySnapshot):Boolean =
+        site.origin==other.site.origin && verifiedHttps==other.verifiedHttps &&
+        thirdPartyCookies==other.thirdPartyCookies && scripts==other.scripts
+}
+
+/** Website-scoped controls. Deletion never widens to the whole profile
+ * silently, even when per-domain native clearing isn't supported. */
+@Composable
+internal fun SitePrivacyPanel(
+    snapshot:SitePrivacySnapshot,state:WebData,current:()->Boolean,
+    canOpen:Boolean,openWithoutScripts:()->Unit
+) {
+    var confirm by remember(snapshot.site.origin) {mutableStateOf<EraseRequest?>(null)}
+    LaunchedEffect(state,snapshot.site.origin) {state.refresh()}
+    val c=MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth(),shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        color=c.surfaceContainer) {
+        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(snapshot.site.host,style=MaterialTheme.typography.titleLarge)
+            Text(if(snapshot.verifiedHttps)"HTTPS · Zertifikat von WebView bestätigt"
+                else "Verbindungsstatus noch nicht bestätigt",
+                color=if(snapshot.verifiedHttps)c.primary else c.onSurfaceVariant)
+            Text(when(snapshot.thirdPartyCookies) {
+                false->"Drittanbieter-Cookies blockiert"
+                true->"Drittanbieter-Cookies zugelassen"
+                null->"Drittanbieter-Cookie-Status unbekannt"
+            })
+            Text("JavaScript in diesem Tab: "+if(snapshot.scripts)"an" else "aus")
+        }
+    }
+    Text("Cookies und Website-Daten",style=MaterialTheme.typography.titleMedium)
+    MenuRow("close","Daten dieser Domain löschen",state.supported && state.pending==null && current()) {
+        confirm=EraseRequest(Erase.Domain,snapshot.site)
+    }
+    if(!state.supported) Text("Diese WebView unterstützt keine bestätigte Domain-Löschung.",style=MaterialTheme.typography.bodySmall)
+    Text("Betrifft die zugehörige Domain und deren Website-Daten, auch in anderen normalen Tabs.",style=MaterialTheme.typography.bodySmall)
+    Text("Website-Berechtigungen",style=MaterialTheme.typography.titleMedium)
+    Text("Kamera, Mikrofon und Standort sind gesperrt.",color=c.onSurfaceVariant)
+    MenuRow("settings","Standortentscheidung zurücksetzen",state.pending==null && current()) {
+        confirm=EraseRequest(Erase.Location,snapshot.site)
+    }
+    if(snapshot.scripts) {
+        MenuRow("plus","Website ohne JavaScript öffnen",canOpen && current(),openWithoutScripts)
+        Text("Öffnet die Startadresse in einem neuen Tab ohne JavaScript. Der bisherige Tab bleibt erhalten.",
+            style=MaterialTheme.typography.bodySmall)
+    }
+    if(state.result.isNotBlank()) Text(state.result,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
+    confirm?.let { request ->
+        AlertDialog(onDismissRequest={confirm=null}, title={Text(request.kind.label+"?")},
+            text={Text(request.confirmation())},
+            confirmButton={TextButton({
+                if(confirm===request && current() && state.pending==null) {
+                    confirm=null
+                    state.erase(request)
+                }
+            },enabled=current() && state.pending==null &&
+                (request.kind==Erase.Location || state.supported)){
+                Text(if(request.kind==Erase.Location)"Zurücksetzen" else "Jetzt löschen")
+            }},dismissButton={TextButton({confirm=null}){Text("Abbrechen")}})
+    }
 }

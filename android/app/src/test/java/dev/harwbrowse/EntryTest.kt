@@ -103,6 +103,22 @@ class EntryTest {
         ui.onNodeWithText("Offene Tabs").assertExists()
         ui.onNodeWithContentDescription("Chat-Tab schließen").assertDoesNotExist()
     }
+    @Test fun windowOverviewLinksAndOptimizer() {
+        ui.mainClock.autoAdvance=false
+        icon("Neuer Tab");icon("Tabs")
+        ui.onNodeWithText("Tabs verwalten").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Fensterübersicht").assertExists()
+        ui.onNodeWithText("Optimizer").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Ressourcen verwalten").assertExists()
+        ui.onNodeWithText("Keine inaktiven Tabs zum Ruhen verfügbar.").assertExists()
+        ui.onNodeWithText("Tabs").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Favoriten").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Noch keine Favoriten").assertExists()
+        icon("Zurück")
+        ui.onNodeWithText("Verlauf").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Noch kein Verlauf").assertExists()
+    }
+
     @Test fun sessionTabManager() {
         ui.mainClock.autoAdvance=false
         icon("Neuer Tab");icon("Tabs");ui.onNodeWithText("Tabs verwalten").performClick();ui.mainClock.advanceTimeBy(600)
