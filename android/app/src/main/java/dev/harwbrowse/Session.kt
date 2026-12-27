@@ -106,8 +106,10 @@ internal class Conversation(val exchange:ChatExchange?=null,
             body=value
         }
     var pendingDirect:DirectChatPermit?=null
+    var pendingShared:HarwChatPermit?=null
     var directNotice by mutableStateOf("")
     fun retireDirect() {
+        pendingShared?.let { it.cancel();directNotice="Versand angehalten. Bereits versandte Anfragen können Kosten verursachen." }
         val pending=pendingDirect ?: return
         pending.revoke()
         directNotice=if(pending.attempted)
@@ -153,6 +155,11 @@ internal class Session {
         }
     var directRevision by mutableStateOf(Any())
         private set
+    var sharedChatChoice by mutableStateOf<HarwPageChoice?>(null)
+        private set
+    fun assignSharedChat(choice:HarwPageChoice?) {if(sharedChatChoice!=choice){invalidateDirect();sharedChatChoice=choice}}
+    fun canSendShared(text:String)=sharedChatChoice!=null && text.isNotBlank() && text.toByteArray().size<=12*1024 &&
+        text.toByteArray().toString(Charsets.UTF_8)==text && text.none {it.isISOControl() && it !in "\n\r\t"}
     private var selectedModel by mutableStateOf("")
     private var accessKey by mutableStateOf("")
     var model:String
@@ -285,5 +292,28 @@ internal suspend fun Session.sendDirect(chat:Conversation,approval:ChatApproval,
             chat.pendingDirect=null
             chat.busy=false
         }
+    }
+}
+
+/** The native role assignment and endpoint were reviewed before this explicit
+ * send. Never use an independent key, another model, page data or old history. */
+internal suspend fun Session.sendShared(chat:Conversation,approval:ChatApproval,permit:HarwChatPermit) {
+    val text=approval.text
+    try {
+        currentCoroutineContext().ensureActive()
+        if(chat.exchange!=null||chat.busy||!canSendShared(text)||permit.review.choice!=sharedChatChoice||
+            !approval.claim(this,chat,text))return
+        chat.pendingShared=permit;chat.directNotice="";chat.busy=true
+        val result=permit.execute(text)
+        currentCoroutineContext().ensureActive()
+        if(chat.pendingShared!==permit||!approval.matches(this,chat,text)||permit.review.choice!=sharedChatChoice)return
+        check(result.isNotBlank())
+        chat.pendingShared=null;chat.busy=false
+        chat.lines.addAll(listOf("Du · $text","Harw · $result"));chat.draft=""
+    } catch(e:CancellationException){throw e} catch(_:Exception){
+        if(chat.pendingShared===permit)chat.directNotice="Keine bestätigte Antwort. Kein automatischer Neuversand."
+    } finally {
+        permit.close()
+        if(chat.pendingShared===permit){chat.pendingShared=null;chat.busy=false}
     }
 }

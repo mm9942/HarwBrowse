@@ -253,6 +253,7 @@ internal class IsolatedWorldArticleBridge private constructor(
         reducer = null
         bound = null
         input = null
+        documentFrame=null
         translated = null
         proposal = null
         val callback = pending
@@ -290,14 +291,55 @@ internal class IsolatedWorldArticleBridge private constructor(
         readVisible(0,16,done)
     }
 
-    /** Distinct local document scope, never enabled for a visible-excerpt grant. */
+    /** One frozen inventory per explicit whole-document grant. No model or
+     * network call is involved in this isolated read. */
+    private var documentFrame:RenderIr?=null
     fun captureDocument(done:(WorldState)->Unit) {
         val g=current()
-        if(g?.loadedDocument!=true || g.route.destination.route!=HARW_LOCAL_ROUTE || planBounds!=null ||
-            (if(documentPlan) state!=WorldState.Applied || !moreInQueue || sections !in 1 until 32
-             else state!=WorldState.Ready || sections!=0)) return done(WorldState.Stale)
-        documentPlan=true
-        readVisible(0,16,done)
+        if(g?.loadedDocument!=true || g.route.destination.route!=HARW_LOCAL_ROUTE || planBounds!=null || documentPlan ||
+            state!=WorldState.Ready || sections!=0 || g.navigation!=navigation || g.surface.surfaceRef!=surfaceRef || g.url!=url)
+            return done(WorldState.Stale)
+        documentPlan=true;bound=g
+        if(!valid(false)){invalidate();return done(state)}
+        state=WorldState.Reading
+        execute(WorldCode.command(key,"read",url,JSONArray().put(0).put(512).put(0).put(-2).put(permitsSiteUi(g)).put(false)),done,1048576){row->
+            if(row.length()!=4 || row.get(0)!=key || row.get(2)!=-2)return@execute WorldState.NativePanel
+            moreInQueue=row.get(3) as Boolean
+            val rows=row.getJSONArray(1);require(rows.length() in 1..512)
+            var previous=0L;var previousRole:Semantic?=null;var prior:SourceSlot?=null;var bytes=0L
+            val slots=List(rows.length()){i->
+                val item=rows.getJSONArray(i);require(item.length()==4)
+                val text=item.get(0) as String;val id=(item.get(1) as Int).toLong();val parent=(item.get(3) as Int).toLong()
+                require(id>previous && id<=4096 && WorldPolicy.literal(text));previous=id
+                bytes+=text.toByteArray().size;require(bytes<=128*1024)
+                val role=when(item.get(2)){"p"->Semantic.Prose;"h"->Semantic.Heading;"menu"->Semantic.Menu;"nav"->Semantic.Navigation;"button"->Semantic.Button;"label"->Semantic.Label;"note"->Semantic.Footnote;else->error("Unknown role")}
+                require(validInlineMember(id,parent,role,prior,previousRole));previousRole=role
+                val hash=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+                prior=SourceSlot("n$i",id,g.revision,hash,parent)
+                RenderIrSlot(id,parent,role,text)
+            }
+            documentFrame=RenderIr(g.surface.surfaceRef,navigation,g.surface.epoch,g.revision,java.util.Collections.unmodifiableList(slots))
+            WorldState.Review
+        }
+    }
+    fun reviewedDocument():RenderIr?=documentFrame?.takeIf{state==WorldState.Review && valid(false)}
+    fun verifyDocument(frame:RenderIr,done:(WorldState)->Unit){
+        if(frame!==reviewedDocument())return done(WorldState.Stale)
+        state=WorldState.Checking
+        execute(WorldCode.command(key,"check",url,JSONArray(frame.slots.map{it.text})),done){row->
+            if(WorldCode.confirmed(row,key))WorldState.Review else WorldState.Stale
+        }
+    }
+    fun applyDocument(frame:RenderIr,values:List<String>,done:(WorldState)->Unit){
+        if(frame!==reviewedDocument() || bound?.shareWithPage!=true || values.size!=frame.slots.size || values.any{!WorldPolicy.literal(it)})
+            return done(WorldState.Stale)
+        // Same immutable renderer-owned source and exact local compiled patch.
+        val replacement=values.toList();state=WorldState.Applying
+        execute(WorldCode.command(key,"apply",url,JSONArray(frame.slots.map{it.text}),JSONArray(replacement)),done){row->
+            if(!WorldCode.confirmed(row,key))WorldState.Stale else {
+                translated=replacement;sections=frame.slots.size;anchor=frame.slots.last().id;WorldState.Applied
+            }
+        }
     }
 
     fun capture(ordinal: Int, count: Int = 1, done: (WorldState) -> Unit) {
@@ -532,6 +574,14 @@ internal class IsolatedWorldArticleBridge private constructor(
             invalidate()
             return done(state)
         }
+        documentFrame?.let { frame ->
+            val current=translated ?: return done(state)
+            state=WorldState.Restoring
+            execute(WorldCode.command(key,"undo",url,JSONArray(current),JSONArray(frame.slots.map{it.text})),done){row->
+                if(WorldCode.confirmed(row,key))WorldState.Restored else WorldState.Stale
+            }
+            return
+        }
         val patch = reducer?.restore(checkNotNull(bound).surface, true) ?: return done(state)
         change(patch, true, done)
     }
@@ -560,7 +610,7 @@ internal class IsolatedWorldArticleBridge private constructor(
         }
     }
 
-    private fun execute(script: String, done: (WorldState) -> Unit, accept: (JSONArray) -> WorldState) {
+    private fun execute(script: String, done: (WorldState) -> Unit, maxChars:Int=16384, accept: (JSONArray) -> WorldState) {
         serial++
         val operation = serial
         val reading = state == WorldState.Reading
@@ -571,7 +621,7 @@ internal class IsolatedWorldArticleBridge private constructor(
             if (operation != serial) return
             serial++
             if (!valid(undo)) return invalidate()
-            val result = runCatching { accept(WorldCode.decode(checkNotNull(raw))) }.getOrNull()
+            val result = runCatching { accept(WorldCode.decode(checkNotNull(raw),maxChars)) }.getOrNull()
                 ?: when {
                     reading -> WorldState.NativePanel
                     checking -> WorldState.Stale
@@ -682,8 +732,8 @@ internal object WorldCode {
     fun confirmed(row: JSONArray, key: String) = row.length() == 2 &&
         row.opt(0) == key && row.opt(1) == true
 
-    fun decode(raw: String): JSONArray {
-        require(raw.length in 1..16384)
+    fun decode(raw: String,maxChars:Int=16384): JSONArray {
+        require(maxChars in 1..1048576 && raw.length in 1..maxChars)
         return if (raw.startsWith('"')) JSONArray(JSONTokener(raw).nextValue() as String)
             else JSONArray(raw)
     }
@@ -712,7 +762,8 @@ internal object WorldCode {
       const doc = document, initial = location.href;
       let dead = false, plan = null, ceiling = 0, viewport = null;
       let directLayout = false, scanTruncated = false;
-      const wholeDocument = () => ceiling === -1;
+      const wholeDocument = () => ceiling === -1 || ceiling === -2;
+      const inventory = () => ceiling === -2;
       function frame() {
         const v=window.visualViewport;
         if (!v || v.scale!==1 || v.offsetTop!==0 || v.offsetLeft!==0 ||
@@ -897,12 +948,13 @@ internal object WorldCode {
         if (op === 'read' && doc.body) {
           if (key!==generation) return [];
           const [start,limit,anchor,bound,allowUi,layout=false]=arg;
-          if (typeof allowUi!=='boolean' || !Number.isInteger(bound) || (ceiling && !(wholeDocument() && bound===-1)) ||
+          if (typeof allowUi!=='boolean' || !Number.isInteger(bound) || (ceiling && !(wholeDocument() && !inventory() && bound===-1)) ||
               typeof layout!=='boolean' || (layout && (bound!==0 || !allowUi)) ||
               (plan && layout!==directLayout)) return [];
           directLayout=layout;
           if (bound!==0) {
-            if (bound!==-1 && (plan || start || anchor || bound<50 || bound>990)) return [];
+            if (bound!==-1 && bound!==-2 && (plan || start || anchor || bound<50 || bound>990)) return [];
+            if(bound===-2 && (plan || start || anchor || limit!==512)) return [];
             if (bound===-1 && (start || (!plan && anchor))) return [];
             // Public foreground literal admission is per visible node, not per
             // page. An unrelated search box, hidden form or iframe must not
@@ -943,7 +995,7 @@ internal object WorldCode {
             const count=members.length;
             if (id+count-1>4096 || nodes.length+count>limit ||
                 (wholeDocument() && (plan?plan.history.length+plan.nodes.length:0)+nodes.length+count>512) ||
-                (size+=members.reduce((sum,n)=>sum+n.length,0))>4096) break;
+                (size+=members.reduce((sum,n)=>sum+(inventory()?new TextEncoder().encode(n.data).length:n.length),0))>(inventory()?131072:4096)) break;
             if (!ceiling && nodes.length && ui(nodes[0].kind)!==ui(kind)) break;
             for(const [offset,node] of members.entries()) {
               const parent=node.parentElement;

@@ -40,4 +40,19 @@ class PersistentBrowserStateTest {
         val encoded=ChatHistoryCodec.encode(snapshot).toMutableList();encoded[1]=encoded[1].replace("OpenAI · B","not an assistant answer")
         assertNull(ChatHistoryCodec.decode(encoded))
     }
+    @Test fun sharedChatUsesOnlyTheReviewedRoleAndDraft()=runBlocking {
+        val session=Session();val choice=HarwPageChoice("local-fixture","chat-model")
+        session.assignSharedChat(choice);session.current.draft="Hello";var calls=0;var closed=0
+        fun permit()=object:HarwChatPermit {
+            override val review=HarwChatReview(choice,"https://example.invalid/v1",5)
+            override suspend fun execute(freshPrompt:String):String {calls++;assertEquals("Hello",freshPrompt);return "Reply"}
+            override fun cancel()=Unit
+            override fun close(){closed++}
+        }
+        val old=ChatApproval(session);session.assignSharedChat(HarwPageChoice("other","chat-model"));session.assignSharedChat(choice)
+        session.sendShared(session.current,old,permit());assertEquals(0,calls)
+        val confirmed=ChatApproval(session);session.sendShared(session.current,confirmed,permit());assertEquals(1,calls);assertEquals(2,closed)
+        assertEquals(listOf("Du · Hello","Harw · Reply"),session.current.lines.toList())
+    }
+
 }

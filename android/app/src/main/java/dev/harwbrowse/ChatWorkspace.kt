@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
@@ -21,13 +22,8 @@ import kotlinx.coroutines.*
 
 @Composable
 internal fun ChatApi(session:Session) {
-    Text("OpenAI · api.openai.com · Nur im Arbeitsspeicher. Kein ChatGPT-Login.")
-    OutlinedTextField(session.model,{ value ->
-        if(!value.startsWith("sk-",true) && (session.token.isEmpty() || !value.contains(session.token)))
-            session.model=value.take(128)
-    },singleLine=true,label={Text("Modell-ID")})
-    SessionKey(session.token,{session.token=it.take(512)},"Schlüssel für den Chat")
-
+    Text("Das Chat-Modell wird in derselben Anbieter-Verwaltung wie die Übersetzung gewählt.",style=MaterialTheme.typography.bodySmall)
+    dev.harw.mobile.HarwAppProviderSettings()
 }
 
 @Composable
@@ -57,19 +53,26 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
     val mini=panel==null
     val empty=chat.lines.isEmpty() && session.pane.isEmpty()
     val exchange=chat.exchange
-    val configured=exchange?.canSend ?: (ArticleApproval.validKey(session.token) &&
-        ArticleApproval.validModel(session.model) && !session.model.contains(session.token))
-    val validText=exchange!=null || session.canSendDirect(chat.draft)
-    val recipient=if(exchange==null) "OpenAI" else "Harw · "+exchange.name
+    val context=LocalContext.current.applicationContext
+    LaunchedEffect(session.pane,exchange) {
+        if(exchange==null && session.pane!="confirm") {
+            val selected=try{HarwPageProvider.selectedChat(context)}catch(e:CancellationException){throw e}catch(_:Exception){null}
+            session.assignSharedChat(selected)
+        }
+    }
+    val shared=session.sharedChatChoice
+    val configured=exchange?.canSend ?: (shared!=null)
+    val validText=exchange!=null || session.canSendShared(chat.draft)
+    val recipient=if(exchange==null) shared?.let{"${it.provider} · ${it.model}"}?:"Harw" else "Harw · "+exchange.name
     fun conversations() {session.pane=if(session.pane.isEmpty()) "list" else ""}
-    fun send(approval:ChatApproval) {
+    fun send(approval:ChatApproval,native:HarwChatPermit?=null) {
         val prompt=approval.text
-        if(!approval.matches(session,chat,prompt) || chat.busy || prompt.isBlank()) return
+        if(!approval.matches(session,chat,prompt) || chat.busy || prompt.isBlank()) {native?.close();return}
         if(exchange!=null) {
             scope.launch(start=CoroutineStart.UNDISPATCHED) { exchange.send(chat,prompt,approval) }
             return
         }
-        scope.launch(start=CoroutineStart.UNDISPATCHED) { session.sendDirect(chat,approval) }
+        if(native!=null)scope.launch(start=CoroutineStart.UNDISPATCHED) { session.sendShared(chat,approval,native) }
     }
     Surface(Modifier.fillMaxSize()) {
         ChatLayout(mini) { short,overflow ->
@@ -109,7 +112,7 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                     when(session.pane) {
                         "list" -> {
                             MenuRow("back","Zum Gespräch") {session.pane=""}
-                            MenuRow("plus",if(exchange==null)"Neues Gespräch" else "Neues OpenAI-Gespräch",session.chats.size<12) {
+                            MenuRow("plus",if(exchange==null)"Neues Gespräch" else "Neues lokales Gespräch",session.chats.size<12) {
                                 session.current=Conversation().also {session.chats.add(it)}
                                 session.pane=""
                             }
@@ -153,7 +156,7 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                                     }
                                     if(!short || configured) Text("Wie kann ich helfen?",fontSize=if(mini || short)18.sp else 24.sp,
                                         lineHeight=if(mini || short)23.sp else 30.sp,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
-                                    if(configured || exchange!=null) Text(if(exchange!=null) recipient else "OpenAI · "+session.model,color=c.onSurfaceVariant,
+                                    if(configured || exchange!=null) Text(recipient,color=c.onSurfaceVariant,
                                         style=MaterialTheme.typography.bodyMedium,textAlign=TextAlign.Center,
                                         maxLines=2,overflow=TextOverflow.Ellipsis)
                                     else TextButton(onClick={session.pane="api"},modifier=Modifier.heightIn(min=48.dp)) {
@@ -219,15 +222,24 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                 }
             }
             if(session.pane=="confirm") {
-                val reviewed=remember(session) {ChatApproval(session)}
-                val model=remember(chat) {if(exchange==null) session.model else ""}
+                val reviewed=remember(session,chat,shared) {ChatApproval(session)}
+                var prepared by remember(reviewed) {mutableStateOf<HarwChatPermit?>(null)}
+                var error by remember(reviewed) {mutableStateOf(false)}
+                LaunchedEffect(reviewed) {
+                    if(exchange==null && shared!=null && reviewed.matches(session,chat,reviewed.text)) {
+                        val native=try{HarwPageProvider.prepareChat(context,reviewed.text)}catch(e:CancellationException){throw e}catch(_:Exception){null}
+                        if(native!=null&&native.review.choice==shared&&reviewed.matches(session,chat,reviewed.text))prepared=native
+                        else{native?.close();error=true}
+                    }
+                }
+                DisposableEffect(reviewed){onDispose{prepared?.close();prepared=null}}
                 AlertDialog(onDismissRequest={session.pane=""},
                     title={Text("An $recipient senden?")},
-                    text={Text(if(exchange==null)
-                        "Nur diese Nachricht geht an api.openai.com · $model. Kein Verlauf oder Seiteninhalt. Kosten möglich."
-                        else "Nur diese Nachricht an die freigegebene Harw-Sitzung senden. Kein Seiteninhalt oder lokaler Verlauf. Kosten möglich.")},
-                    confirmButton={TextButton({session.pane="";send(reviewed)},
-                        enabled=configured && validText && reviewed.matches(session,chat,reviewed.text)) {Text("Senden")}},
+                    text={Text(if(exchange!=null) "Nur diese Nachricht an die freigegebene Harw-Sitzung senden. Kein Seiteninhalt oder lokaler Verlauf. Kosten möglich."
+                        else if(error) "Das ausgewählte Modell ist derzeit nicht verfügbar."
+                        else prepared?.let{"Nur diese Nachricht an ${it.review.endpoint}. Kein Seiteninhalt oder Verlauf. Kosten möglich."}?:"Modell wird geprüft …")},
+                    confirmButton={TextButton({val native=prepared;prepared=null;session.pane="";send(reviewed,native)},
+                        enabled=configured&&validText&&reviewed.matches(session,chat,reviewed.text)&&(exchange!=null||prepared!=null)) {Text("Senden")}},
                     dismissButton={TextButton({session.pane=""}) {Text("Abbrechen")}})
             }
         }

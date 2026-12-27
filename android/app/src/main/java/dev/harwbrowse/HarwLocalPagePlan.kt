@@ -29,6 +29,20 @@ internal interface HarwPagePermit:AutoCloseable {
     fun cancel()
 }
 
+internal data class HarwDocumentReview(val choice:HarwPageChoice,val endpoint:String,val count:Int,val requests:Int,val inputBytes:Int,val reservedOutputTokens:Int)
+internal interface HarwDocumentPermit:AutoCloseable {
+    val review:HarwDocumentReview
+    suspend fun execute(fresh:RenderIr):List<String>
+    fun cancel()
+}
+
+internal data class HarwChatReview(val choice:HarwPageChoice,val endpoint:String,val inputBytes:Int)
+internal interface HarwChatPermit:AutoCloseable {
+    val review:HarwChatReview
+    suspend fun execute(freshPrompt:String):String
+    fun cancel()
+}
+
 internal class HarwLocalPagePlan private constructor(
     private val tab:Tab, private val choice:HarwPageChoice, override val grant:WorldGrant,
     private val window:PageWindow, private val until:Long
@@ -36,14 +50,11 @@ internal class HarwLocalPagePlan private constructor(
     private var closed=false
     private var submitted=false
     private var restoredOnly=false
-    private var permit:HarwPagePermit?=null
-    private var endpoint:String?=null
-    private var completed=0
-    val completedBatches get()=completed
-    val maxBatches=32
-    var preview by mutableStateOf<Preview?>(null)
+    private var permit:HarwDocumentPermit?=null
+    var preview by mutableStateOf<RenderIr?>(null)
         private set
-    val review:HarwPageReview? get()=permit?.review
+    val review:HarwDocumentReview? get()=permit?.review
+    val incomplete get()=tab.article?.moreInQueue==true
 
     companion object {
         /** Explicit same-document public rendering scope, not an agent or crawler. */
@@ -94,78 +105,34 @@ internal class HarwLocalPagePlan private constructor(
         start {done.complete(it)}
         return done.await()
     }
-    private suspend fun prepareBatch(shown:Preview) {
-        check(shown.route==grant.route && shown.count==1 && shown.index==0)
-        val pending=checkNotNull(HarwPageProvider.prepare(tab.view.context.applicationContext,"und",
-            grant.route.target.code,checkNotNull(shown.renderIr)))
-        try {
-            check(current()==grant && pending.review.choice==choice &&
-                pending.review.count==shown.rows.size && pending.review.outputLimit==4096 &&
-                (endpoint==null || pending.review.endpoint==endpoint))
-            // Every batch uses the same disclosed exact endpoint and model.
-            if(endpoint==null) endpoint=pending.review.endpoint
-            permit=pending
-            preview=shown
-        } catch(e:Throwable) {pending.close(); throw e}
-    }
     suspend fun capture() {
         check(!submitted && preview==null && current()==grant)
         val bridge=checkNotNull(tab.article)
         check(transition {bridge.captureDocument(it)}==WorldState.Review)
         check(tab.article===bridge && current()==grant)
-        prepareBatch(checkNotNull(bridge.review()))
+        val shown=checkNotNull(bridge.reviewedDocument())
+        val pending=checkNotNull(HarwPageProvider.prepareDocument(tab.view.context.applicationContext,"und",grant.route.target.code,shown))
+        try {
+            check(current()==grant && tab.article===bridge && pending.review.choice==choice &&
+                pending.review.count==shown.slots.size && pending.review.requests>0)
+            permit=pending;preview=shown
+        } catch(e:Throwable){pending.close();throw e}
     }
-    /** A single explicit page-level action covers only the frozen document,
-     * exact provider, endpoint, target, time and bounded batch budget. */
-    suspend fun confirm(first:Preview,progress:(Int)->Unit):Boolean {
-        check(!submitted && first===preview && current()==grant)
+    /** Single reviewed document job. Harwness owns the budget partition and
+     * validates every model response before the renderer receives one patch. */
+    suspend fun confirm(shown:RenderIr):Boolean {
+        check(!submitted && shown===preview && current()==grant)
         submitted=true
-        val bridge=checkNotNull(tab.article)
-        var shown=first
-        while(completed<maxBatches) {
-            check(current()==grant && tab.article===bridge)
-            val native=checkNotNull(permit)
-            try {
-                val dispatch=CompletableDeferred<Request?>()
-                bridge.approveAndDispatch(shown,{ request ->
-                    dispatch.complete(request.takeIf {
-                        current()==grant && tab.article===bridge && request.route==grant.route &&
-                            request.rows.map {row -> row.id to row.text}==shown.rows.map {row -> row.id to row.text}
-                    })
-                },{dispatch.complete(null)})
-                val request=checkNotNull(dispatch.await())
-                check(current()==grant && tab.article===bridge)
-                val values=native.execute(checkNotNull(shown.renderIr))
-                currentCoroutineContext().ensureActive()
-                check(current()==grant && tab.article===bridge && values.size==request.rows.size)
-                val result=Result(request.operation,request.digest,request.route.destination.stamp,Outcome.Accepted,
-                    request.rows.zip(values).map { (source,text)-> Literal(source.id,text) })
-                check(bridge.receive(result)==Phase.Ready && current()==grant)
-                val change=checkNotNull(bridge.preview())
-                check(current()==grant && transition {bridge.applyReviewed(change,it)}==WorldState.Applied)
-                completed++
-                progress(completed)
-            } finally {
-                native.close()
-                permit=null
-                preview=null
-            }
-            if(!bridge.moreInQueue || completed==maxBatches) {
-                restoredOnly=true
-                return !bridge.moreInQueue
-            }
-            check(current()==grant)
-            val state=transition {bridge.captureDocument(it)}
-            if(state==WorldState.Applied) {
-                restoredOnly=true
-                return !bridge.moreInQueue
-            }
-            check(state==WorldState.Review && tab.article===bridge && current()==grant)
-            shown=checkNotNull(bridge.review())
-            prepareBatch(shown)
-        }
-        restoredOnly=true
-        return false
+        val bridge=checkNotNull(tab.article);val native=checkNotNull(permit)
+        try {
+            repeat(2){check(current()==grant && tab.article===bridge && transition{bridge.verifyDocument(shown,it)}==WorldState.Review)}
+            val values=native.execute(shown)
+            currentCoroutineContext().ensureActive()
+            check(current()==grant && tab.article===bridge && values.size==shown.slots.size)
+            check(transition {bridge.applyDocument(shown,values,it)}==WorldState.Applied)
+            restoredOnly=true
+            return !bridge.moreInQueue
+        } finally {native.close();permit=null;preview=null}
     }
 }
 
@@ -224,26 +191,29 @@ internal class HarwLocalPagePlan private constructor(
             }
             if(shown!=null && task==null) {
                 Text("Geeignete öffentliche Texte der geladenen Seite, auch außerhalb des Bildschirms.")
-                Text("Anbieter: ${active?.review?.endpoint}. Die Website sieht die Übersetzung. Bis zu 32 Anfragen in 3 Minuten; Kosten möglich. Kein Crawling oder Speichern.",style=MaterialTheme.typography.bodySmall)
+                active?.review?.let {r->
+                    Text("${r.count} Textbausteine · ${r.requests} Modellanfrage"+if(r.requests==1)"" else "n",style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
+                    Text("Anbieter: ${r.endpoint}. Nur IR-Text; keine neuen Website-Aufrufe. Kosten möglich.",style=MaterialTheme.typography.bodySmall)
+                }
+                if(active?.incomplete==true)Text("Die geladene Seite überschreitet das begrenzte Inventar.",style=MaterialTheme.typography.bodySmall)
                 if(ArticleApproval.requiresForegroundReview(tab.address))
                     Text("Nur übersetzen, wenn du dazu berechtigt bist.",style=MaterialTheme.typography.bodySmall)
-                TextButton({showDetails=!showDetails}) {Text(if(showDetails) "Vorschau ausblenden" else "Vorschau des ersten Abschnitts")}
-                if(showDetails) shown.rows.forEachIndexed {i,row -> Text("${i+1}. ${row.text}",Modifier.padding(vertical=4.dp))}
+                TextButton({showDetails=!showDetails}) {Text(if(showDetails) "Vorschau ausblenden" else "Textvorschau")}
+                if(showDetails) shown.slots.take(12).forEachIndexed {i,row -> Text("${i+1}. ${row.text}",Modifier.padding(vertical=4.dp))}
             }
             if(status.isNotBlank()) Text(status)
             if(task==null && shown!=null && active!=null) Button(onClick={
                 task=scope.launch {
                     try {
                         status="Übersetzung läuft …"
-                        val complete=active.confirm(shown) {n -> status="$n Abschnitte übersetzt …"}
+                        val complete=active.confirm(shown)
                         if(!complete) android.widget.Toast.makeText(tab.view.context,
-                            "Seite teilweise übersetzt · Anfragelimit erreicht",android.widget.Toast.LENGTH_LONG).show()
+                            "Seite teilweise übersetzt · Inventarlimit erreicht",android.widget.Toast.LENGTH_LONG).show()
                         run=null;dismiss()
                     } catch(e:CancellationException) {throw e}
                     catch(_:Exception) {
                         tab.cancelPlan(active);run=null
-                        status=if(active.completedBatches>0) "Teilweise übersetzt · weitere Verarbeitung beendet."
-                            else "Übersetzung konnte nicht bestätigt werden."
+                        status="Übersetzung konnte nicht bestätigt werden."
                     } finally {task=null}
                 }
             },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {Text("Ganze Seite übersetzen")}

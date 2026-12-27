@@ -3,6 +3,8 @@ package dev.harwbrowse
 import android.content.Context
 import dev.harw.mobile.HarwLocalTranslation
 import dev.harw.mobile.HarwLocalPageTranslation
+import dev.harw.mobile.HarwLocalDocumentTranslation
+import dev.harw.mobile.HarwLocalChat
 import dev.harwbrowse.translation.RenderIr
 import dev.harwbrowse.translation.Semantic
 import uniffi.harw_mobile_ffi.LocalPageFrame
@@ -47,4 +49,37 @@ internal object HarwPageProvider {
             }
         } catch(e:Throwable) {native.close();throw e}
     }
+    suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr):HarwDocumentPermit? {
+        val native=HarwLocalDocumentTranslation.prepare(context,source,target,frame(ir))
+        return try {
+            check(native.review.sourceLocale==source && native.review.targetLocale==target)
+            object:HarwDocumentPermit {
+                override val review=HarwDocumentReview(HarwPageChoice(native.review.provider,native.review.model),native.review.endpoint,
+                    native.review.valuesCount.toInt(),native.review.plannedRequests.toInt(),native.review.totalInputBytes.toInt(),native.review.reservedOutputTokens.toInt())
+                override suspend fun execute(fresh:RenderIr):List<String> {
+                    check(fresh==ir)
+                    val patches=native.executeConfirmed(frame(fresh)).patches
+                    check(patches.size==ir.slots.size && patches.zip(ir.slots).all {(result,slot)->
+                        result.id==slot.id.toULong() && result.group==slot.group.toULong() && result.role==role(slot.semantic)})
+                    return patches.map{it.value}
+                }
+                override fun cancel()=native.cancel()
+                override fun close()=native.close()
+            }
+        } catch(e:Throwable){native.close();throw e}
+    }
+
+    suspend fun selectedChat(context:Context):HarwPageChoice? = HarwLocalChat.selected(context)?.let{HarwPageChoice(it.provider,it.model)}
+    suspend fun prepareChat(context:Context,prompt:String):HarwChatPermit? {
+        val native=HarwLocalChat.prepare(context,prompt)
+        return try {
+            object:HarwChatPermit {
+                override val review=HarwChatReview(HarwPageChoice(native.review.provider,native.review.model),native.review.endpoint,native.review.inputBytes.toInt())
+                override suspend fun execute(freshPrompt:String)=native.executeConfirmed(freshPrompt).text
+                override fun cancel()=native.cancel()
+                override fun close()=native.close()
+            }
+        }catch(e:Throwable){native.close();throw e}
+    }
+
 }
