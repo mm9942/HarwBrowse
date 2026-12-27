@@ -114,7 +114,9 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                                 session.pane=""
                             }
                             session.chats.forEachIndexed {i,item->
-                                MenuRow("chat",item.exchange?.let {"Harw · "+it.name+" · "+(i+1)} ?: "Gespräch ${i+1}") {session.current=item;session.pane=""}
+                                val title=item.exchange?.let {"Harw · "+it.name+" · "+(i+1)}
+                                    ?: item.lines.firstOrNull()?.removePrefix("Du · ")?.replace('\n',' ')?.take(64)?.ifBlank{"Gespräch ${i+1}"} ?: "Gespräch ${i+1}"
+                                MenuRow("chat",title+" · "+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(java.util.Date(item.createdAt))) {session.current=item;session.pane=""}
                             }
                             if(chooseSize!=null) {
                                 Text("Fenstergröße",color=c.primary,style=MaterialTheme.typography.labelLarge)
@@ -124,7 +126,8 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                             }
                             if(exchange==null) MenuRow("settings","Chat-Einstellungen") {session.pane="api"}
                             else Text("Harw · "+exchange.name+" · Entwurf nur in dieser Sitzung")
-                            Text("Seitenanhang nicht verfügbar. Eine geprüfte Freigabe für diese Seite fehlt.")
+                            Text("Lokale Gespräche werden auf diesem Gerät verschlüsselt gespeichert.",style=MaterialTheme.typography.bodySmall)
+                            if(session.historyNotice.isNotBlank()) Text(session.historyNotice,color=c.error,style=MaterialTheme.typography.bodySmall)
                             if(exchange==null) MenuRow("edit","Entwurf speichern oder laden") {session.pane="draft"}
                             MenuRow("close","Gespräch löschen",!chat.busy) {session.pane="delete"}
                         }

@@ -85,6 +85,10 @@ internal object WorldPolicy {
             RegexOption.IGNORE_CASE).containsMatchIn(text)
 }
 
+internal fun releaseWorldHooks(rendererAlive:Boolean, script:()->Unit, listener:()->Unit) {
+    if(rendererAlive) {runCatching(script);runCatching(listener)}
+}
+
 // A signal from the isolated, origin-pinned main frame is not an approval.
 // The native URL can lag the renderer at document start. The exact target is
 // checked in WorldCode, and native commit/finish/slot/URL are checked separately
@@ -130,17 +134,17 @@ internal class IsolatedWorldArticleBridge private constructor(
                                 view.settings.javaScriptEnabled && !view.settings.blockNetworkLoads)) {
                             bridge.invalidate()
                         } else {
-                            // Stop future injection. The current isolated script remains in this document.
-                            try {
-                                bridge.handler?.remove()
-                                bridge.handler = null
-                            } catch (_: RuntimeException) {
-                                bridge.dispose(WorldState.NativePanel)
-                                return@addWebMessageListener
-                            }
+                            // Do not unregister a document-start script from inside its native
+                            // message callback. Retire on the UI queue, or normal invalidation
+                            // will take the handler first if navigation/renderer loss intervenes.
                             bridge.proxy = reply
                             bridge.url = target
                             bridge.state = WorldState.Ready
+                            bridge.ui.post {
+                                val old=bridge.handler ?: return@post
+                                bridge.handler=null
+                                try {old.remove()} catch(_:RuntimeException) {bridge.dispose(WorldState.NativePanel)}
+                            }
                         }
                     }
                 }
@@ -234,7 +238,7 @@ internal class IsolatedWorldArticleBridge private constructor(
     // Foreground UI only. Both undo paths revalidate again at dispatch.
     fun undoAvailable() = hasConfirmedUndo && valid(true)
     var onInvalidated: (() -> Unit)? = null
-    private fun dispose(reason: WorldState) {
+    private fun dispose(reason: WorldState,releaseNative:Boolean=true) {
         val notify = onInvalidated
         onInvalidated = null
         state = reason
@@ -242,10 +246,9 @@ internal class IsolatedWorldArticleBridge private constructor(
         proxy = null
         val old = handler
         handler = null
-        runCatching { old?.remove() }
         val remove = removeListener
         removeListener = null
-        runCatching { remove?.invoke() }
+        releaseWorldHooks(releaseNative,{old?.remove()},{remove?.invoke()})
         reducer?.invalidate()
         reducer = null
         bound = null
@@ -265,6 +268,11 @@ internal class IsolatedWorldArticleBridge private constructor(
     // or renderer loss. A command already queued cannot be recalled by WebKit.
     fun invalidate() = dispose(if (state in setOf(WorldState.Applying, WorldState.Restoring,
         WorldState.Unknown)) WorldState.Unknown else WorldState.Stale)
+
+    /** The renderer is already gone: retire local promises and authority, but
+     * never invoke a script-handler or message-listener API on this WebView. */
+    fun rendererGone() = dispose(if(state in setOf(WorldState.Applying,WorldState.Restoring,WorldState.Unknown))
+        WorldState.Unknown else WorldState.Stale,releaseNative=false)
 
     private fun valid(restore: Boolean): Boolean {
         val g = bound ?: return false

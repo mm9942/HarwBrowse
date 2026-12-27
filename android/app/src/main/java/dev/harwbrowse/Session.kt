@@ -91,7 +91,8 @@ internal object Standalone {
     }
 }
 
-internal class Conversation(val exchange:ChatExchange?=null) {
+internal class Conversation(val exchange:ChatExchange?=null,
+    val id:String=java.util.UUID.randomUUID().toString(),val createdAt:Long=System.currentTimeMillis()) {
     private var body by mutableStateOf("")
     var draftRevision by mutableStateOf(Any())
         private set
@@ -118,6 +119,24 @@ internal class Conversation(val exchange:ChatExchange?=null) {
 }
 
 internal class Session {
+    var historyNotice by mutableStateOf("")
+    fun historySnapshot():ChatHistorySnapshot {
+        val saved=chats.filter {it.exchange==null && it.lines.isNotEmpty()}.map {SavedChat(it.id,it.createdAt,it.lines.toList())}
+        return ChatHistorySnapshot(current.id.takeIf {id->saved.any{it.id==id}},saved)
+    }
+    fun restoreHistory(snapshot:ChatHistorySnapshot):Boolean {
+        if(runCatching{ChatHistoryCodec.encode(snapshot)}.isFailure)return false
+        val live=chats.filter {it.exchange!=null||it.lines.isNotEmpty()||it.draft.isNotBlank()||it.busy}
+        val incoming=snapshot.chats.filter {saved->live.none{it.id==saved.id}}
+        if(live.size+incoming.size>ChatHistoryCodec.MAX_CHATS)return false
+        val restored=incoming.map {saved->Conversation(id=saved.id,createdAt=saved.createdAt).also{it.lines.addAll(saved.lines)}}
+        if(restored.isEmpty())return true
+        if(live.isEmpty()) {
+            chats.clear();chats.addAll(restored)
+            current=restored.firstOrNull{it.id==snapshot.selected}?:restored.last()
+        } else chats.addAll(restored)
+        return true
+    }
     val frame=mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     var pane by mutableStateOf("")
     val chats = mutableStateListOf(Conversation())

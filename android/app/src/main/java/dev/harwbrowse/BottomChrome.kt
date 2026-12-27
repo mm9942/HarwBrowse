@@ -165,7 +165,7 @@ internal fun MenuRow(icon:String,label:String,enabled:Boolean=true,action:()->Un
 
 internal fun quickMenuItems(home:Boolean,canSave:Boolean,saved:Boolean,fixture:Boolean,
                             paragraphAvailable:Boolean,mode:ChatView,privateMode:Boolean)=buildList {
-    if(!home && canSave) add(Triple("star",if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
+    if(!home && canSave) add(Triple(if(saved)"starFilled" else "star",if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
     if(!home) add(Triple("history","Lokales Glossar","memory"))
     if(!privateMode)add(mode.chatMenuItem())
     add(Triple("more","Erweitertes Menü","more"))
@@ -196,7 +196,7 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
                 val hot=icon=="translate"
                 Surface(onClick={action(route)},modifier=Modifier.size(50.dp).graphicsLayer {alpha=rise.value;translationY=(1f-rise.value)*16.dp.toPx()}.semantics { contentDescription=title },
                     shape=CircleShape,color=if(hot)colors.primary else if(route=="chat" || route=="closeChat")colors.primaryContainer else colors.surfaceContainer,
-                    contentColor=if(hot)colors.onPrimary else if(icon=="more")colors.primary else colors.onSurface,
+                    contentColor=if(hot)colors.onPrimary else if(icon=="more" || icon=="starFilled")colors.primary else colors.onSurface,
                     border=BorderStroke(1.dp,if(icon=="more")colors.primary else colors.outlineVariant),shadowElevation=3.dp) {
                     Box(contentAlignment=Alignment.Center) {Glyph(icon)}
                 }

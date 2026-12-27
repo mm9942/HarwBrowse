@@ -24,6 +24,8 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collect
 import dev.harwbrowse.translation.IsolatedWorldArticleBridge
 import dev.harwbrowse.translation.ApprovedPageVisit
 import dev.harwbrowse.translation.translateVisit
@@ -369,6 +371,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         (privateProfile?.cookies() ?: CookieManager.getInstance()).setAcceptThirdPartyCookies(this, false)
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                if(closed || discarded) return true
                 val target=r.url.toString()
                 if (r.isForMainFrame) {
                     if(!this@Tab.revoke() || !allowsNavigation(demo,target)) return true
@@ -391,6 +394,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             }
 
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
+                if(closed || discarded) return
                 if (r.isForMainFrame && (demo || document.error(r.url.toString()))) {
                     retireStandby()
                     invalidateDocument(null)
@@ -401,6 +405,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             }
 
             override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
+                if(closed || discarded) return
                 handler.cancel()
                 retireStandby()
                 invalidateDocument(null)
@@ -417,6 +422,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             }
 
             override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) {
+                if(closed || discarded) return
                 if(!revoke()) {
                     v.stopLoading()
                     return
@@ -447,6 +453,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             }
 
             override fun doUpdateVisitedHistory(v: WebView, url: String, reload: Boolean) {
+                if(closed || discarded) return
                 if(!demo) {
                     if(closed || discarded || failed || v.url!=url) return
                     if(address!=url) {
@@ -648,8 +655,12 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         document.close()
         searchHost.rendererGone()
         view.credentials.rendererGone()
-        runCatching {retireStandby()}
-        runCatching {dropArticle()}
+        // The dead renderer cannot be touched even to unregister listeners.
+        val oldStandby=standby;val oldArticle=article
+        standby=null;article=null;expectedPage=null;preparedEpoch=null
+        runCatching {oldStandby?.rendererGone()}
+        runCatching {oldArticle?.rendererGone()}
+        runCatching {releasePermit()}
         runCatching {editor?.cancelRestore();editor?.revoke()};editor=null
         // Do not call stopLoading, reload, or evaluateJavascript on a dead renderer.
         runCatching {(v.parent as? android.view.ViewGroup)?.removeView(v)}
@@ -879,7 +890,35 @@ class MainActivity : ComponentActivity() {
         var finding by remember(tab,tab.slot) { mutableStateOf(false) }
         val scope=rememberCoroutineScope()
         var grouped by remember {mutableStateOf(prefs.getBoolean("grouped",true))}
-        val favorites=remember {mutableStateListOf<String>()}
+        val favoriteStore=remember {PersistentFavorites(
+            read={withContext(Dispatchers.IO){Favorites.saved.read(applicationContext)}},
+            save={rows->withContext(Dispatchers.IO){Favorites.saved.save(applicationContext,rows)}})}
+        val favorites=favoriteStore.entries
+        LaunchedEffect(favoriteStore) {favoriteStore.load()}
+        fun changeFavorite(action:suspend ()->Boolean) {
+            scope.launch {if(!action())Toast.makeText(this@MainActivity,"Favorit konnte nicht gespeichert werden.",Toast.LENGTH_SHORT).show()}
+        }
+        var confirmFavoritesClear by remember {mutableStateOf(false)}
+        if(confirmFavoritesClear) AlertDialog(onDismissRequest={confirmFavoritesClear=false},
+            title={Text("Alle Favoriten entfernen?")},
+            confirmButton={TextButton({confirmFavoritesClear=false;changeFavorite{favoriteStore.clear()}}){Text("Entfernen")}},
+            dismissButton={TextButton({confirmFavoritesClear=false}){Text("Abbrechen")}})
+        LaunchedEffect(session) {
+            val loaded=withContext(Dispatchers.IO){ChatHistoryCodec.vault.read(applicationContext)}?.let(ChatHistoryCodec::decode)
+            if(loaded==null || !session.restoreHistory(loaded)) {
+                session.historyNotice="Lokaler Verlauf nicht verfügbar; vorhandene Daten bleiben unverändert."
+                return@LaunchedEffect
+            }
+            var saved=loaded
+            snapshotFlow {session.historySnapshot()}.collect {snapshot->
+                if(snapshot!=saved) {
+                    val payload=runCatching{ChatHistoryCodec.encode(snapshot)}.getOrNull()
+                    if(payload!=null && withContext(Dispatchers.IO){ChatHistoryCodec.vault.save(applicationContext,payload)}) {
+                        saved=snapshot;session.historyNotice=""
+                    } else session.historyNotice="Verlauf konnte nicht gespeichert werden."
+                }
+            }
+        }
         var sleepers by remember {mutableStateOf(emptyList<TabLedger.Row>())}
         val renderedSleepers=sleepers
         val sleeping=renderedSleepers.map {it.layout}
@@ -1132,7 +1171,7 @@ class MainActivity : ComponentActivity() {
                 "close" -> {closeTab(tab);dock=Dock.Expanded}
                 "star" -> {
                     val url=tab.origin
-                    if(!tab.isPrivate && directOrigin(url)==url && !favorites.remove(url) && favorites.size<256) favorites.add(url)
+                    if(!tab.isPrivate && directOrigin(url)==url) changeFavorite{favoriteStore.toggle(url)}
                     dismiss()
                 }
                 else -> show(name)
@@ -1448,11 +1487,12 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         "favorites" -> {
-                            SavedOriginList(favorites.toList(),false,{visit(it,!home)}) {origin-> favorites.remove(origin)}
+                            SavedOriginList(favorites.toList(),false,{visit(it,!home)}) {origin-> changeFavorite{favoriteStore.remove(origin)}}
                             if(!tab.isPrivate && directOrigin(tab.origin)==tab.origin && tab.origin !in favorites && favorites.size<256) {
-                                MenuRow("star","Aktuelle Seite hinzufügen") {favorites.add(tab.origin)}
+                                MenuRow("star","Aktuelle Website hinzufügen") {val origin=tab.origin;changeFavorite{favoriteStore.toggle(origin)}}
                             }
-                            SavedStorageDisclosure {FavoriteControls(applicationContext,favorites)}
+                            Text("Favoriten werden lokal verschlüsselt gespeichert.",style=MaterialTheme.typography.bodySmall)
+                            MenuRow("close","Alle Favoriten entfernen",favorites.isNotEmpty()) {confirmFavoritesClear=true}
                         }
                         "home" -> {
                             OmniboxSettings(options)

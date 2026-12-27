@@ -23,6 +23,14 @@ class IsolatedWorldArticleBridgeTest {
             Target.Deutsch, Usage(1, 512, 0)), publicArticle = true, scriptsAllowed = true,
         privacyAllows = true, captureAllowed = true, shareWithPage = true, restoreAllowed = true)
 
+    @Test fun deadRendererNeverCallsNativeHookRemoval() {
+        var calls=0
+        releaseWorldHooks(false,{calls++},{calls++})
+        check(calls==0)
+        releaseWorldHooks(true,{calls++;error("script")},{calls++})
+        check(calls==2)
+    }
+
     @Test fun handshakeAcceptsIsolatedSignalBeforeNativeUrlCommit() {
         // WebView.url may still identify the previous document when the exact
         // origin-scoped isolated world emits its document-start signal.

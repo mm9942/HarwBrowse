@@ -17,7 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.*
 
-internal class LocalVault(private val id:String,private val validate:(List<String>)->Boolean) {
+internal class LocalVault(private val id:String,private val validate:(List<String>)->Boolean, private val maxBytes:Int) {
+    constructor(id:String,validate:(List<String>)->Boolean):this(id,validate,262144)
     private fun file(c: Context) = AtomicFile(File(c.noBackupFilesDir, id))
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun cipher() = Cipher.getInstance("AES/GCM/NoPadding")
@@ -33,7 +34,7 @@ internal class LocalVault(private val id:String,private val validate:(List<Strin
         if (!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists()) return emptyList()
         val bytes = f.openRead().use { input ->
             val size=input.channel.size()
-            check(size in 28L..262144L)
+            check(size in 28L..maxBytes.toLong())
             ByteArray(size.toInt()).also { java.io.DataInputStream(input).readFully(it) }
         }
         val aes = cipher()
@@ -51,7 +52,7 @@ internal class LocalVault(private val id:String,private val validate:(List<Strin
         aes.updateAAD(id.toByteArray())
         val bytes = aes.iv + aes.doFinal(JSONArray(urls).toString().toByteArray())
         val f = file(c)
-        check(bytes.size <= 262144)
+        check(bytes.size <= maxBytes)
         val out = f.startWrite()
         try {
             out.write(bytes)

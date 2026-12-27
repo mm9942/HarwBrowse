@@ -71,6 +71,10 @@ class WebRuntimeTest {
         assertTrue(tab.discarded)
         assertFalse(tab.ready)
         assertFalse(tab.tryNavigate("https://example.invalid/"))
+        // Provider callbacks already queued before death may still be delivered.
+        tab.view.webViewClient.onPageStarted(tab.view,"https://example.invalid/",null)
+        tab.view.webViewClient.doUpdateVisitedHistory(tab.view,"https://example.invalid/",true)
+        assertFalse(tab.ready)
         tab.dispose() // idempotent; no call into the destroyed renderer
     }
 

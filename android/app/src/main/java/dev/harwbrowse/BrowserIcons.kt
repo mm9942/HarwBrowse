@@ -75,8 +75,21 @@ internal fun Glyph(name:String,modifier:Modifier=Modifier) {
                     line(7,9,17,9);line(7,13,14,13)
                 }
                 "history" -> {arc(210f,315f);line(3,4,3,9,8,9);line(12,8,12,12,15,14)}
-                "star" -> line(12,3,15,9,22,10,17,15,18,21,12,18,6,21,7,15,2,10,9,9,12,3)
-                "refresh" -> {arc(-35f,305f);line(20,3,20,8,15,8)}
+                "star", "starFilled" -> {
+                    val star=Path().apply {moveTo(12f,3f);lineTo(15f,9f);lineTo(22f,10f);lineTo(17f,15f);lineTo(18f,21f);lineTo(12f,18f);lineTo(6f,21f);lineTo(7f,15f);lineTo(2f,10f);lineTo(9f,9f);close()}
+                    if(name=="starFilled") drawPath(star,ink) else drawPath(star,ink,style=pen)
+                }
+                "refresh" -> {
+                    // A continuous clockwise arrow with its tangent arrowhead.
+                    path {moveTo(20f,11f);cubicTo(20f,15.4f,16.4f,19f,12f,19f)
+                        cubicTo(7.6f,19f,4f,15.4f,4f,11f);cubicTo(4f,6.6f,7.6f,3f,12f,3f)
+                        cubicTo(14.5f,3f,17f,4.2f,20f,7f)}
+                    line(20,3,20,7,16,7)
+                }
+                "terminal" -> {
+                    drawRoundRect(ink,Offset(3f,3.75f),Size(18f,16.5f),CornerRadius(2.25f),style=Stroke(1.5f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                    path {moveTo(6.75f,7.5f);lineTo(9.75f,9.75f);lineTo(6.75f,12f);moveTo(11.25f,12f);lineTo(14.25f,12f)}
+                }
                 "translate" -> {
                     line(2,6,14,6);line(8,3,8,6)
                     path {moveTo(12f,6f);quadraticBezierTo(10f,14f,3f,17f)
