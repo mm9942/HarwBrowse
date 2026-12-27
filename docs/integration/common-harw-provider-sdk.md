@@ -7,9 +7,12 @@ role-specific assignments to the Rust/UniFFI implementation.
 
 - Native Rust source: Harwness PR #242, `473d8d9c49ed3555b4ff3cf51d31198d64522d29`.
 - Shared Kotlin settings, Keystore and local translation consumer:
-  `15576e642500e6c699301278b0ab77ab9b119d54` in the same PR.
+  `15576e642500e6c699301278b0ab77ab9b119d54` in the same PR. Export stripping:
+  `2f2ad21c0b9dbc9d0ce5647a8f98d6e28ae3032b`.
 - ARM64 API 28 Android library built with NDK r28c; bindings generated from
-  that exact library, then debug sections stripped. ELF LOAD alignment 16 KiB.
+  that exact library, then unneeded static symbols stripped. All 2,861 defined
+  dynamic exports and executable .text bytes match before/after stripping. ELF
+  LOAD alignment 16 KiB.
 - Consumer inputs reviewed by path and SHA-256 in `android/app/build.gradle.kts`.
   Do not simply accept changes to package digests without reviewing the source.
 - Build the common export in a clean Harwness checkout using
@@ -46,6 +49,10 @@ private-profile, URL, WebView and public-content gates remain in force.
   for prepare/execute are present.
 - Browser Kotlin compile plus 7 focused tests (VisiblePagePlanTest 5,
   TranslationConsentTest 2) against the new native ABI succeeded.
+- Beta 10 (version code 20) ARM64 signed release APK assembled: 82,585,914
+  bytes, SHA-256 `597a35992c20352ed6710d498798a34995d23e141eeeafb05a57acf26df2285c`.
+  Android package and existing release certificate verified; every native
+  library is stored at a 16 KiB boundary and has 16 KiB ELF LOAD alignment.
 
 The model settings are local to the app's Android sandbox. They do not read
 the Harw app's private credentials or grant remote UIA access. The native
