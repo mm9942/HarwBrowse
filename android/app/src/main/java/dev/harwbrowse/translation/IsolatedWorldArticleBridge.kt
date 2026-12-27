@@ -786,10 +786,18 @@ internal object WorldCode {
         window.addEventListener(event, expire, {once:true, capture:true});
       }
       const deny = 'form,input,textarea,select,option,label,script,style,noscript,template,iframe,frame,object,embed,svg,math,canvas,dialog,fieldset,code,pre,ruby,[data-sensitive],[aria-live],[disabled],[hidden],[inert],[contenteditable],[aria-hidden],[translate=no],[data-private],[autocomplete],[tabindex],[aria-modal=true],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]';
+      // Many reading pages render a synopsis or chapter as a text container
+      // with BR separators instead of separate P nodes. Admit only simple
+      // normal-flow textual containers, never a generic arbitrary subtree.
+      function simpleFlowBlock(p) {
+        return wholeDocument() && p?.matches('div,section,blockquote,li,dd') &&
+          Array.from(p.childNodes).some(n=>n.nodeType===3 && n.data.trim() || n.nodeType===1 && n.matches('br')) &&
+          Array.from(p.children).every(c=>c.matches('a[href],strong,em,b,i,span,small,abbr,sub,sup,br,wbr'));
+      }
       function role(p) {
         if (!p || (!wholeDocument() && p.matches('[aria-label],[aria-labelledby]'))) return null;
         if (!p.closest('a,button')) {
-          if (p.matches('p')) return 'p';
+          if (p.matches('p') || simpleFlowBlock(p)) return 'p';
           if (p.matches('h1,h2,h3,h4,h5,h6')) return 'h';
           if (p.matches('article footnote,article aside > small,main aside > small')) return 'note';
         }
@@ -886,7 +894,7 @@ internal object WorldCode {
       }
       function queue(width) {
         const walker=doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-        const near=[], later=[];
+        const near=[], later=[], flowCache=new WeakMap(), BREAK=Symbol('line-break');
         let scanned=0;
         for(;scanned<4096;scanned++) {
           const node=walker.nextNode();
@@ -894,43 +902,86 @@ internal object WorldCode {
           // Treat a one-level text wrapper inside an existing eligible control
           // as part of that control. No added target, selector or action.
           const outer=node.parentElement?.closest('p,a[href],button,menu > li');
-          const structural=node.parentElement?.closest('p,h1,h2,h3,h4,h5,h6');
+          let structural=node.parentElement?.closest('p,h1,h2,h3,h4,h5,h6');
+          if(!structural && wholeDocument()) {
+            for(let candidate=node.parentElement;candidate && candidate!==doc.body;candidate=candidate.parentElement)
+              if(simpleFlowBlock(candidate)) {structural=candidate;break;}
+          }
           const root=structural || outer;
           const block=root && (root.childNodes.length>1 || root!==node.parentElement) ? root : null;
           let members=[node];
           if(block) {
             const semantic=role(block);
-            if(!semantic || block.childNodes.length>17 || block.closest(deny)) continue;
-            // Keep structural whitespace in place. Reject *all* other unknown
-            // children so a protected paragraph cannot be captured in pieces.
+            if(!semantic || block.closest(deny)) continue;
+            if(block.childNodes.length>(wholeDocument()?512:17)) {
+              if(inventory())scanTruncated=true;
+              continue;
+            }
+            // Keep structural whitespace and BR elements in place. A BR is a
+            // safe group boundary, not a literal or something for the model to
+            // reproduce. Never span a line break within a protected inline run.
             const inline=semantic==='p' || ceiling && semantic==='h' ? 'a[href],strong,em,b,i,span' : 'strong,em,b,i,span';
             const ui=semantic==='nav'||semantic==='menu'||semantic==='button'||semantic==='label';
-            // Decorative icons are kept in the renderer; they are not literals.
-            // A foreground UI control still admits exactly one visible text leaf.
-            let children;
-            if(wholeDocument()) {
-              children=[];
-              function inlineLeaves(c,depth) {
-                if(children.length>32 || depth>5) {children.push(null);return;}
-                if(c.nodeType===3) {children.push(c);return;}
-                if(c.nodeType!==1) {children.push(null);return;}
-                if(ui && c.matches('svg,img')) return;
-                if(c.matches(deny) || !c.matches(inline+',small,abbr,sub,sup')) {children.push(null);return;}
-                for(const child of c.childNodes) inlineLeaves(child,depth+1);
-              }
-              for(const child of block.childNodes) inlineLeaves(child,0);
-            } else children=Array.from(block.childNodes).filter(c=>!(ceiling && ui && c.nodeType===1 &&
-              c.matches('svg,img') && !c.matches('[aria-label],[aria-labelledby]'))).map(c=>c.nodeType===3 ? c :
-              c.nodeType===1 && c.matches(inline) && !c.matches('[aria-label],[aria-labelledby]') &&
-                c.childNodes.length===1 && c.firstChild.nodeType===3 ? c.firstChild : null);
-            if(children.some(n=>!n || n.length>1024)) continue;
-            members=children.filter(n=>n.data.trim().length>0);
-            if(members[0]!==node || members.length>width ||
-                (semantic!=='p' && semantic!=='h' && members.length!==1)) continue;
-            const whole=children.map(n=>n.data).join('');
-            const joined=members.map(n=>n.data.trim()).join('');
             const sensitive=/(?:\d[ -]?){4}|[a-z0-9_-]{32}|password|passcode|secret|token|credential|otp|iban|credit card|https?:\/\//i;
-            if(whole.length>4096 || sensitive.test(whole) || sensitive.test(joined)) continue;
+            if(wholeDocument()) {
+              let runs=flowCache.get(block);
+              if(runs===undefined) {
+                const children=[];
+                let overflow=false;
+                function inlineLeaves(c,depth) {
+                  if(children.length>=1024 || depth>5){overflow=true;return;}
+                  if(c.nodeType===3){children.push(c);return;}
+                  if(c.nodeType!==1){children.push(null);return;}
+                  if(ui && c.matches('svg,img'))return;
+                  if(c.matches('br,wbr') && !c.matches(deny)) {
+                    if(c.matches('br'))children.push(BREAK);
+                    return;
+                  }
+                  if(c.matches(deny)||!c.matches(inline+',small,abbr,sub,sup')){children.push(null);return;}
+                  for(const child of c.childNodes)inlineLeaves(child,depth+1);
+                }
+                for(const child of block.childNodes)inlineLeaves(child,0);
+                if(overflow){scanTruncated=true;runs=null;}
+                else if(children.some(n=>n===null))runs=null;
+                else {
+                  // Reject sensitive data anywhere in the enclosing textual
+                  // block; a structural break cannot launder a private word.
+                  const whole=children.map(n=>n===BREAK?' ':n.data).join('');
+                  if(whole.length>131072){scanTruncated=true;runs=null;}
+                  else if(sensitive.test(whole))runs=null;
+                  else {
+                    runs=[];
+                    let line=[];
+                    function flush(){
+                      const text=line.filter(n=>n.data.trim().length>0);
+                      if(text.length && (text.length>width || line.map(n=>n.data).join('').length>4096 ||
+                          text.some(n=>n.length>1024)))scanTruncated=true;
+                      else if(text.length && !sensitive.test(text.map(n=>n.data.trim()).join('')) &&
+                          ((semantic==='p'||semantic==='h')||text.length===1))runs.push(text);
+                      line=[];
+                    }
+                    for(const child of children){if(child===BREAK)flush();else line.push(child);}
+                    flush();
+                    if(ui && runs.length!==1)runs=null;
+                  }
+                }
+                flowCache.set(block,runs);
+              }
+              members=runs?.find(line=>line[0]===node);
+              if(!members)continue;
+            } else {
+              const children=Array.from(block.childNodes).filter(c=>!(ceiling && ui && c.nodeType===1 &&
+                c.matches('svg,img') && !c.matches('[aria-label],[aria-labelledby]'))).map(c=>c.nodeType===3 ? c :
+                c.nodeType===1 && c.matches(inline) && !c.matches('[aria-label],[aria-labelledby]') &&
+                  c.childNodes.length===1 && c.firstChild.nodeType===3 ? c.firstChild : null);
+              if(children.some(n=>!n || n.length>1024))continue;
+              members=children.filter(n=>n.data.trim().length>0);
+              if(members[0]!==node || members.length>width ||
+                  (semantic!=='p' && semantic!=='h' && members.length!==1)) continue;
+              const whole=children.map(n=>n.data).join('');
+              const joined=members.map(n=>n.data.trim()).join('');
+              if(whole.length>4096 || sensitive.test(whole) || sensitive.test(joined)) continue;
+            }
           }
           if(members.some(n=>!visible(n,block))) continue;
           const range=doc.createRange();
@@ -939,7 +990,7 @@ internal object WorldCode {
           const bucket=bounds.bottom>0 && bounds.top<innerHeight ? near : later;
           bucket.push({members,block});
         }
-        if(wholeDocument()) scanTruncated=scanned===4096 && walker.nextNode()!==null;
+        if(wholeDocument()) scanTruncated=scanTruncated || (scanned===4096 && walker.nextNode()!==null);
         // Stable native slot numbers follow frozen viewport priority and DOM
         // order inside each tier. Never renumber after translated text reflows.
         let first=1;
