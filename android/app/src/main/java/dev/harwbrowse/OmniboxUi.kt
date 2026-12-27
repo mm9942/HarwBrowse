@@ -43,7 +43,6 @@ internal fun BrowserOmnibox(
     dismiss: () -> Unit,
     dockHeight: (Int) -> Unit,
     count: Int,
-    canOpen: Boolean,
     hasSite: Boolean,
     chromeAction: (String) -> Unit
 ) {
@@ -206,7 +205,7 @@ internal fun BrowserOmnibox(
                     Modifier.padding(start = 16.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     color = colors.error, style = MaterialTheme.typography.labelMedium)
             }
-            AddressDockFrame(count, canOpen, hasSite, menuActive = false, action = { route ->
+            AddressDockFrame(count, hasSite, menuActive = false, action = { route ->
                 if (!finished) {
                     finish(false)
                     chromeAction(route)

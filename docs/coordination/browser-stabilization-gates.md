@@ -34,3 +34,19 @@ No recordings, private account identifiers, credentials, private URLs or source 
 4. Only then create **one** coherent signed install-ready candidate with verified provenance and signer. Report unverified physical/provider cases separately; do not claim acceptance from host/synthetic tests.
 5. Collect actual device acceptance on the exact candidate (translation on a loaded authorized page, dynamic content, reload/back, settings, persistent histories, provider choice, credentials). Never ask for repetitive installs merely to diagnose a small local patch.
 
+
+### Address-shell verification
+
+The shared normal/editing contour now keeps only the address, site/settings
+button and menu; the tab count is a separate equal-height control. Back and
+forward live in the menu's first row. Creating a new tab remains reachable
+from the menu and the tab switcher; it no longer competes for address width.
+The normal mode is visually highlighted without opening the keyboard, and
+the input receives actual focus only on editing. No release version changed.
+
+25 focused Kotlin/Robolectric tests (five suites) passed at the exact shared
+SDK pin, including the normal/editing geometry on 320/390/412/500 dp and
+800x360 dp, same-row alignment and gaps, credential settings journey, IME
+submission refusal, actual menu-to-new-tab navigation, tab count and overview,
+and three cutout-inset union regressions. Real S26 density/IME/camera-cutout
+acceptance remains unverified.

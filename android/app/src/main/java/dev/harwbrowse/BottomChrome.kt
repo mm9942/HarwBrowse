@@ -19,7 +19,7 @@ internal enum class Dock { Idle, Expanded, Hidden, Address, Quick, More, Tabs }
 
 @Composable
 internal fun BrowserDock(state:Dock,origin:String,count:Int,
-                         canOpen:Boolean,bubble:Boolean,action:(String)->Unit) {
+                         bubble:Boolean,action:(String)->Unit) {
     val colors=MaterialTheme.colorScheme
     if(state==Dock.Hidden) return
     if(state==Dock.Idle) {
@@ -36,7 +36,7 @@ internal fun BrowserDock(state:Dock,origin:String,count:Int,
         }
         return
     }
-    AddressDockFrame(count, canOpen, directOrigin(origin)==origin,
+    AddressDockFrame(count, directOrigin(origin)==origin,
         menuActive=state==Dock.Quick || state==Dock.More, action=action) {
         Row(Modifier.fillMaxWidth().height(52.dp)
             .semantics{contentDescription="Adresse"}.clickable {action("address")}
@@ -52,7 +52,7 @@ internal fun BrowserDock(state:Dock,origin:String,count:Int,
 /** One layout and one outer contour for both normal and editing modes.
  * Visual emphasis is independent of real input focus and the keyboard. */
 @Composable
-internal fun AddressDockFrame(count:Int,canOpen:Boolean,hasSite:Boolean,menuActive:Boolean,
+internal fun AddressDockFrame(count:Int,hasSite:Boolean,menuActive:Boolean,
                               action:(String)->Unit, modifier:Modifier=Modifier,
                               addressContent:@Composable ()->Unit) {
     val c=MaterialTheme.colorScheme
@@ -65,7 +65,6 @@ internal fun AddressDockFrame(count:Int,canOpen:Boolean,hasSite:Boolean,menuActi
                 .background(c.surfaceContainerLow).border(1.dp,c.primary,CircleShape)
                 .padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(gap)) {
-                DockIcon("plus","Neuer Tab",canOpen) {action("new")}
                 Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart) {addressContent()}
                 DockIcon("settings",if(hasSite)"Website-Informationen" else "Einstellungen",true) {
                     action(if(hasSite)"siteInfo" else "settings")
@@ -139,7 +138,7 @@ internal fun browserMenuItems(home:Boolean,canSave:Boolean,saved:Boolean,fixture
         add(Triple("history","Lokales Glossar","memory"))
     }
     if(!privateMode) add(mode.chatMenuItem())
-    add(Triple("home","Startseite","home"))
+    add(Triple("plus","Neuer Tab","new"))
     add(Triple("eye","Privates Profil öffnen","newPrivate"))
     add(Triple("tabs","Tabs verwalten","manage"))
     add(Triple("settings","Einstellungen","settings"))
@@ -148,7 +147,7 @@ internal fun browserMenuItems(home:Boolean,canSave:Boolean,saved:Boolean,fixture
 
 @Composable
 internal fun BoxScope.BrowserMenu(home:Boolean,canSave:Boolean,saved:Boolean,
-                                 canClose:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,back:Boolean,forward:Boolean,canOpen:Boolean,privateMode:Boolean,action:(String)->Unit) {
+                                 canClose:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,back:Boolean,forward:Boolean,canOpen:Boolean,canOpenPrivate:Boolean,privateMode:Boolean,action:(String)->Unit) {
     val colors=MaterialTheme.colorScheme
     val items=browserMenuItems(home,canSave,saved,fixture,paragraphAvailable,mode,privateMode)
     Box(Modifier.align(Alignment.BottomCenter).widthIn(max=620.dp).fillMaxWidth().padding(start=10.dp,end=66.dp,top=10.dp,bottom=4.dp),
@@ -164,7 +163,7 @@ internal fun BoxScope.BrowserMenu(home:Boolean,canSave:Boolean,saved:Boolean,
                 HorizontalDivider(Modifier.padding(horizontal=12.dp,vertical=5.dp),color=colors.outlineVariant)
                 Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState())) {
                     items.forEach { (icon,title,route) ->
-                        MenuRow(icon,title,when(route) {"close"->canClose;"newPrivate"->canOpen && PrivateProfileLease.available();else->true}) {action(route)}
+                        MenuRow(icon,title,when(route) {"close"->canClose;"new"->canOpen;"newPrivate"->canOpenPrivate && PrivateProfileLease.available();else->true}) {action(route)}
                     }
                     if (!home && !fixture && canSave) {
                         HorizontalDivider(Modifier.padding(horizontal=12.dp,vertical=5.dp),color=colors.outlineVariant)

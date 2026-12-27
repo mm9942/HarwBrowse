@@ -1389,7 +1389,7 @@ class MainActivity : ComponentActivity() {
                                 if(dock==Dock.Quick || dock==Dock.More)
                                     BrowserMenu(home,!tab.isPrivate && directOrigin(tab.origin)==tab.origin,
                                         tab.origin in favorites,tabs.size>1 && !tab.busy,tab.demo,tab.article?.hasConfirmedUndo==true,mode,tab.back,tab.forward,
-                                        networkReady && tabs.size<8 && !tab.busy,tab.isPrivate,::action)
+                                        tabs.size<8 && !tab.busy,networkReady && tabs.size<8 && !tab.busy,tab.isPrivate,::action)
                             }
                         }
                         if (!chat && !tab.sheet && dock == Dock.Address) key(tab.id, tab.slot) {
@@ -1438,14 +1438,13 @@ class MainActivity : ComponentActivity() {
                                     dismiss = ::dismiss,
                                     dockHeight = { dockPx = it },
                                     count = tabs.size+sleeping.size+(if(chatOpen)1 else 0),
-                                    canOpen = tabs.size<8 && !source.busy,
                                     hasSite = !home && directOrigin(source.origin)==source.origin,
                                     chromeAction = ::action
                                 )
                             }
                         } else if(!chat && !tab.sheet) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {dockPx=it.height}) {
                             BrowserDock(dock,if(home)"" else tab.origin,tabs.size+sleeping.size+(if(chatOpen)1 else 0),
-                            tabs.size<8 && !tab.busy,mode==ChatView.Bubble,::action)
+                            mode==ChatView.Bubble,::action)
                         }
                         if(finding && !home && !chat && !tab.sheet && !tab.discarded && tab.ready) {
                             Box(Modifier.align(Alignment.BottomCenter)) { PageFind(tab) {finding=false} }

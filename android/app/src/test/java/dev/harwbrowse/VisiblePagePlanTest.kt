@@ -65,7 +65,7 @@ class VisiblePagePlanTest {
         val routes=normal.map{it.third}
         check(routes.first()=="reload")
         check(routes.toSet().size==routes.size)
-        check(routes.containsAll(listOf("star","favorites","history","translate","memory","manage","settings","close","newPrivate")))
+        check(routes.containsAll(listOf("star","favorites","history","translate","memory","manage","settings","close","newPrivate","new")))
         check(normal.first{it.third=="star"}.first=="starFilled")
         check(routes.none{it in setOf("back","forward","more")})
         val privateRoutes=browserMenuItems(false,false,false,false,false,ChatView.Web,true).map{it.third}
