@@ -132,7 +132,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         if(localMode) {
             val native=localChoice ?: return
             if(bridge==null && !inProgress && tab.pagePrepared && tab.slot===slot && tab.address==url &&
-                tab.currentArticle(url) && ArticleApproval.eligibleUrl(url,origin)) {
+                tab.currentArticle(url) && ArticleApproval.foregroundEligibleUrl(url,origin)) {
                 dropTerms(); requestedLocal=native
             }
             return
@@ -196,7 +196,8 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     val unavailable=when {
         !tab.scripts -> "JavaScript ist aus. Es wird kein Seitentext gelesen."
         !tab.ready || tab.slot!==slot || tab.address!=url -> "Die Seite wurde geändert."
-        !ArticleApproval.eligibleUrl(url,origin) -> ArticleApproval.unavailableReason(url,origin)
+        !(if(localMode || planChoice!=null) ArticleApproval.foregroundEligibleUrl(url,origin)
+            else ArticleApproval.eligibleUrl(url,origin)) -> ArticleApproval.unavailableReason(url,origin)
         localMode && localLoading -> "Modell wird geprüft …"
         localMode && localChoice==null -> "Wähle unter Modelle → Übersetzung einen verfügbaren Anbieter und ein Modell."
         !localMode && !direct && planChoice==null -> "Keine Freigabe für den Seitenversand über diesen Anbieter."

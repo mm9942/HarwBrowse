@@ -77,7 +77,7 @@ internal class PlanPageApproval private constructor(
                 val grant = view.grant
                 val destination = grant.route.destination
                 require(view.preview === shown && view.viewportRevision >= 0 && shown.route == grant.route)
-                require(WorldPolicy.allowed(grant) && ArticleApproval.eligibleUrl(grant.url, grant.origin))
+                require(WorldPolicy.allowed(grant) && ArticleApproval.foregroundEligibleUrl(grant.url, grant.origin))
                 require(grant.captureAllowed && grant.restoreAllowed && grant.shareWithPage)
                 require(grant.memory.binding.scope.profile == "normal")
                 require(destination.route == "openai-chatgpt-plan" && destination.stamp.isNotBlank())

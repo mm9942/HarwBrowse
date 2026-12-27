@@ -46,7 +46,7 @@ internal class HarwLocalPagePlan private constructor(
          * gates as the ChatGPT plan; this is never a generic page reader. */
         fun start(tab:Tab, choice:HarwPageChoice,target:Target, panelTop:Int):HarwLocalPagePlan? {
             if(!tab.sheet || !tab.pagePrepared || !tab.currentArticle(tab.address) ||
-                !ArticleApproval.eligibleUrl(tab.address,tab.origin)) return null
+                !ArticleApproval.foregroundEligibleUrl(tab.address,tab.origin)) return null
             val window=PageWindow.read(tab,panelTop) ?: return null
             fun nonce()=UUID.randomUUID().toString()
             val route=TranslationRoute(Destination(nonce(),HARW_LOCAL_ROUTE,choice.model,nonce()),target,Usage(1,4096,0))
@@ -163,7 +163,10 @@ internal class HarwLocalPagePlan private constructor(
                     Text("${choice.provider} / ${choice.model}",style=MaterialTheme.typography.bodyMedium)
                 }
             }
-            if(shown==null) Text("Ich darf diese sichtbaren öffentlichen Texte übersetzen lassen. Vorschau ohne Netzwerkübertragung.")
+            if(shown==null) {
+                Text("Ich darf diese sichtbaren öffentlichen Texte übersetzen lassen. Vorschau ohne Netzwerkübertragung.")
+                ArticleApproval.siteReviewNotice(tab.address)?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
+            }
             else {
                 Text("API-Ziel: ${active?.review?.endpoint}")
                 Text("Nur die folgenden Texte werden einmal über Harwness an deinen Anbieter gesendet. Kosten sind möglich; die Website kann die Übersetzung lesen.")

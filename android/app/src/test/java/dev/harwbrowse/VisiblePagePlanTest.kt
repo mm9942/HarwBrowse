@@ -17,6 +17,28 @@ class VisiblePagePlanTest {
         check(!foregroundLiteralRoute(null))
         check(!ArticleApproval.eligibleUrl("https://kakuyomu.jp/works/123","https://kakuyomu.jp"))
         check(!ArticleApproval.eligibleUrl("https://ncode.syosetu.com/n1234/","https://ncode.syosetu.com"))
+        check(ArticleApproval.foregroundEligibleUrl("https://ncode.syosetu.com/n1234/","https://ncode.syosetu.com"))
+        check(ArticleApproval.foregroundEligibleUrl("https://kakuyomu.jp/works/123","https://kakuyomu.jp"))
+        check(ArticleApproval.foregroundEligibleUrl("https://kakuyomu.jp/works/1680000000000000000/episodes/1680000000000000001","https://kakuyomu.jp"))
+        check(ArticleApproval.foregroundEligibleUrl("https://ncode.syosetu.com/n1234ab/12345/","https://ncode.syosetu.com"))
+        check(!ArticleApproval.foregroundEligibleUrl("https://reader.example.org/abcdefghijklmnopqrstuvwxyzABCDEF","https://reader.example.org"))
+        check(!WorldPolicy.literal("1234567890123456"))
+    }
+
+    @Test fun readerTranslationAndAgentPermissionAreDistinct() {
+        val base=permit().initial
+        for(site in listOf("https://syosetu.com","https://ncode.syosetu.com","https://kakuyomu.jp")) {
+            val page=base.copy(url="$site/story",origin=site)
+            fun routed(route:String)=page.copy(route=page.route.copy(destination=page.route.destination.copy(route=route)))
+            check(WorldPolicy.allowed(routed(HARW_LOCAL_ROUTE)))
+            check(WorldPolicy.allowed(routed(PLAN_ROUTE)))
+            check(!WorldPolicy.allowed(routed("harw-remote")))
+            check(!WorldPolicy.allowed(routed("https://api.openai.com/v1/responses")))
+            check(!WorldPolicy.allowed(routed(HARW_LOCAL_ROUTE).copy(privacyAllows=false)))
+            check(!WorldPolicy.allowed(routed(HARW_LOCAL_ROUTE).copy(url="$site/account")))
+            check(!WorldPolicy.allowed(routed(PLAN_ROUTE).copy(url="$site/story?token=private")))
+            check(!WorldPolicy.allowed(routed(HARW_LOCAL_ROUTE).copy(origin="https://elsewhere.example.org")))
+        }
     }
 
     @Test fun panelAndRoundingNeverEnlargeTheViewport() {

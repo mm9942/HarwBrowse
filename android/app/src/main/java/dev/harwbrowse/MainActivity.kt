@@ -177,7 +177,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         if(isPrivate || demo || !scripts || !networkReady || closed || discarded) return
         val pin=directOrigin(raw) ?: return
         val target=if(raw==pin) "$pin/" else raw
-        if(!ArticleApproval.eligibleUrl(target,pin)) return
+        if(!ArticleApproval.foregroundEligibleUrl(target,pin)) return
         val bridge=IsolatedWorldArticleBridge.prepare(view,target,pin,
             active={ currentArticle(target) && preparedEpoch==slot.epoch }) {
             val owner=paired
@@ -232,7 +232,9 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         if(bridge==null || !pagePrepared || !sheet || grant.surface!=slot ||
             grant.origin!=origin || grant.url!=expectedPage || !currentArticle(grant.url) ||
             permission!=null || article!=null || paired!=null || visit.current()!=grant ||
-            grant.route.destination.route in setOf("https://api.openai.com/v1/responses","openai-chatgpt-plan")) {
+            !ArticleApproval.eligibleUrl(grant.url,grant.origin) ||
+            dev.harwbrowse.translation.foregroundLiteralRoute(grant.route.destination.route) ||
+            grant.route.destination.route=="https://api.openai.com/v1/responses") {
             visit.revoke()
             return WorldState.Stale
         }
@@ -639,7 +641,9 @@ class MainActivity : ComponentActivity() {
             binderStatus != null || target == null || !WorldPolicy.allowed(grant) ||
             !grant.captureAllowed || !grant.shareWithPage || !grant.restoreAllowed ||
             grant.route.destination.route.isBlank() ||
-            grant.route.destination.route in setOf("https://api.openai.com/v1/responses","openai-chatgpt-plan")) {
+            !ArticleApproval.eligibleUrl(grant.url,grant.origin) ||
+            dev.harwbrowse.translation.foregroundLiteralRoute(grant.route.destination.route) ||
+            grant.route.destination.route=="https://api.openai.com/v1/responses") {
             review.close()
             return WorldState.Stale
         }

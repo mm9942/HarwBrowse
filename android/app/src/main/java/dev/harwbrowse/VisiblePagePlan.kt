@@ -71,7 +71,7 @@ internal class VisiblePagePlan private constructor(
         fun start(tab:Tab, account:TranslationAccount, choice:TranslationChoice,
                   provider:ChatGptProvider, target:Target, panelTop:Int):VisiblePagePlan? {
             if(!tab.sheet || !tab.pagePrepared || !tab.currentArticle(tab.address) ||
-                !ArticleApproval.eligibleUrl(tab.address,tab.origin) ||
+                !ArticleApproval.foregroundEligibleUrl(tab.address,tab.origin) ||
                 choice.provider!=TranslationProvider.ChatGPT || !account.isCurrent(choice) ||
                 !provider.status().canTranslate) return null
             val status=account.owner.accounts.value[choice.provider] ?: return null
@@ -205,6 +205,7 @@ internal class VisiblePagePlan private constructor(
             Text("ChatGPT · Konto "+choice.accountNumber+" · "+choice.model+" · "+target.name)
             if(preview==null) {
                 Text("Ich bestätige, dass die sichtbaren Texte öffentlich sind und ich sie übersetzen lassen darf. Die Vorschau bleibt auf diesem Gerät.")
+                ArticleApproval.siteReviewNotice(tab.address)?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
             } else {
                 Text("Nur diese Texte gehen an ChatGPT. Die Website kann die Übersetzung lesen. Eine Anfrage verbraucht Plankontingent. Es gibt keine garantierte Kostengrenze.")
                 preview.rows.forEachIndexed {i,row -> Text((i+1).toString()+". "+row.text,Modifier.padding(vertical=6.dp))}

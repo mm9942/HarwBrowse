@@ -40,8 +40,24 @@ viewport or cancelled permit is rejected; no automatic retry.
 The shared Rust literal compiler and actual Harwness HTTP backend handle the
 request and strict response parsing; Kotlin only adapts the native result to
 the already captured text slots. Remote host/default/UIA and OAuth routes do
-not silently fall back to this local route. Existing protected-domain,
-private-profile, URL, WebView and public-content gates remain in force.
+not silently fall back to this local route. Private-profile, URL, WebView and
+public-content gates remain in force.
+
+## Reader translation versus agent access
+
+A passive isolated bridge can prepare on an eligible committed HTTPS document;
+it does not read DOM text or authorize any transmission during navigation.
+A separate, short-lived foreground reader lease permits only the explicitly
+reviewed visible excerpt, once, through the Harwness-provider or ChatGPT plan
+path. Legacy direct/offscreen and delegated agent routes remain denied on
+Syosetu/Kakuyomu; they cannot borrow a foreground lease. No background crawl,
+chapter fetch, persistent source/translation export, or agent authority is
+created by the reader action. The existing provider and exact-text disclosure
+remains mandatory. The UI also warns about relevant site rules; users must
+only submit material they are permitted to translate. This does not claim
+operator endorsement or that any particular site's terms grant permission.
+See [Syosetu developer guidance](https://syosetu.com/helpcenter/helppage/helppageid/183/)
+and [Kakuyomu terms](https://kakuyomu.jp/legal/tos).
 
 ## Target language
 
@@ -60,6 +76,8 @@ does not change global page direction or language. RTL presentation and
 accessibility on a physical device remain separate verification tasks.
 
 ## Evidence and limits
+
+- Beta 13: 37 focused tests passed (VisiblePagePlan 6, ArticleApproval 19, TranslationConsent 2, PageTermCheck 5, PageAllowance 5). Red test demonstrated the central grant validator accepted legacy capture on a protected origin; a second red test identified public numeric episode paths being mistaken for sensitive text. The green tests permit the exact foreground routes and ordinary numeric chapter IDs while rejecting delegated/offscreen routes, private/credential paths, cross-origin grants and opaque strings. The actual literal filter remains unchanged. No live website content was fetched or transmitted and no device/model inference result is claimed.
 
 - Beta 12 targeted Browser suite: 57 tests passed including the mixed-script reducer fixture (Chinese Simplified/Traditional and Arabic with an embedded Latin name and number, target-switch rejection, exact ordered apply/undo); the full unit suite timed out, so full-suite success is not claimed. Native host red (missing automatic detection instruction) and green (real TCP synthetic Japanese/French literals, `und` → `es`, exact JSON and single-use review) verified. The clean ARM64 common SDK export at `a054392b9d76f2d5ad68950c41d0febf45bf1e0c` passed its manifest check. Native SHA-256 `6b91bd09d3e0461025bdea6dc6fe14d1aaf592f7e8f0edb41907aa7d496d8451`; UniFFI binding unchanged, ELF alignment 16 KiB.
 

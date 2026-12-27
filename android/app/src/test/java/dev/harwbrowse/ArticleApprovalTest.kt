@@ -59,11 +59,13 @@ class ArticleApprovalTest {
         check(issue(disclose=false)==null && issue(model="bad model")==null)
     }
 
-    @Test fun deniedSiteIsExplainedWithoutChangingItsGate() {
+    @Test fun legacyCaptureDeniedButForegroundReaderEligible() {
         for(host in listOf("syosetu.com","ncode.syosetu.com","kakuyomu.jp")) {
             val site="https://$host"
             check(!ArticleApproval.eligibleUrl("$site/story",site))
-            check(ArticleApproval.unavailableReason("$site/story",site).contains("Kein Text"))
+            check(ArticleApproval.foregroundEligibleUrl("$site/story",site))
+            check(ArticleApproval.unavailableReason("$site/story",site).contains("kein Agenten"))
+            check(ArticleApproval.siteReviewNotice("$site/story")!=null)
         }
         check(ArticleApproval.eligibleUrl("$origin/news/story",origin))
         check(ArticleApproval.unavailableReason("$origin/profile",origin).contains("Seitenfreigabe"))

@@ -142,20 +142,38 @@ internal class ArticleApproval private constructor(val initial:WorldGrant) {
         private val restricted=setOf("syosetu.com","kakuyomu.jp","novel18.syosetu.com")
         fun validKey(key:String)=key.length in 1..512 && key.all {it.code in 33..126}
         fun validModel(model:String)=!model.startsWith("sk-",true) && model.matches(Regex("[A-Za-z0-9._:-]{1,128}"))
-        fun unavailableReason(url:String,origin:String):String {
+        // A public, committed reader document is not a grant to an agent.
+        // The named site's legacy/offscreen or delegated capture stays denied.
+        fun requiresForegroundReview(url:String):Boolean {
             val host=runCatching { URI(url).host?.lowercase() }.getOrNull()
-            if(host!=null && restricted.any {host==it || host.endsWith(".$it")})
-                return "Bei dieser Website ist die automatische Seitenübertragung aus Gründen der Website-Regeln deaktiviert. Kein Text wird übermittelt."
+            return host!=null && restricted.any {host==it || host.endsWith(".$it")}
+        }
+        fun unavailableReason(url:String,origin:String):String {
+            if(foregroundEligibleUrl(url,origin) && requiresForegroundReview(url))
+                return "Hier ist nur die manuell geprüfte sichtbare Übersetzung verfügbar. Wähle Harwness oder ChatGPT; kein Agenten- oder Hintergrundzugriff."
             return "Für diese Adresse ist keine sichere öffentliche Seitenfreigabe möglich."
         }
-        fun eligibleUrl(url:String,origin:String):Boolean {
+        fun foregroundEligibleUrl(url:String,origin:String):Boolean {
             if(!WorldPolicy.eligibleUrl(url,origin)) return false
             val uri=URI(url)
             val host=uri.host?.lowercase() ?: return false
-            return restricted.none {host==it || host.endsWith(".$it")} &&
-                uri.normalize()==uri && host.split('.').none {it.startsWith("xn--")} &&
-                WorldPolicy.literal(uri.rawPath)
+            // The URL is a local navigation identity, never a provider literal.
+            // Permit ordinary numeric chapter IDs and novel slugs without
+            // weakening the actual captured-text/secret filter.
+            val safePath=uri.rawPath.split('/').joinToString("/") { part ->
+                if(part.matches(Regex("[0-9]{1,24}|[nN][0-9]{4,8}[a-zA-Z]{0,4}"))) "chapter" else part
+            }
+            return uri.normalize()==uri && host.split('.').none {it.startsWith("xn--")} &&
+                WorldPolicy.literal(safePath)
         }
+        fun eligibleUrl(url:String,origin:String):Boolean =
+            foregroundEligibleUrl(url,origin) && !requiresForegroundReview(url) &&
+                WorldPolicy.literal(URI(url).rawPath)
+        fun eligibleForRoute(url:String,origin:String,route:String):Boolean =
+            if(foregroundLiteralRoute(route)) foregroundEligibleUrl(url,origin) else eligibleUrl(url,origin)
+        fun siteReviewNotice(url:String):String? = if(requiresForegroundReview(url))
+            "Die Website hat besondere Regeln für externe Datenübernahme und bearbeitete Darstellungen. Bestätige nur Texte, die du übersetzen lassen darfst. Kein Crawling oder automatisches Speichern."
+            else null
         fun issue(slot:EngineSlot,url:String,committed:String,model:String,target:Target,
                   publicAndPermitted:Boolean,scripts:Boolean,normalDirect:Boolean,siteDisclosure:Boolean):ArticleApproval? {
             if(!publicAndPermitted || !scripts || !normalDirect || !siteDisclosure ||

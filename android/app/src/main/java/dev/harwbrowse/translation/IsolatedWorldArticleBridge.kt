@@ -48,7 +48,7 @@ internal object WorldPolicy {
             g.navigation.isBlank() || g.permit.isBlank() || g.revision < 0 ||
             g.surface.surfaceRef.isBlank() || g.url.length !in 1..2048 ||
             directOrigin(g.url) != g.origin) return false
-        return eligibleUrl(g.url,g.origin)
+        return dev.harwbrowse.ArticleApproval.eligibleForRoute(g.url,g.origin,g.route.destination.route)
     }
 
     fun eligibleUrl(url:String,origin:String):Boolean {
@@ -94,7 +94,7 @@ internal class IsolatedWorldArticleBridge private constructor(
                     current:()->WorldGrant?):IsolatedWorldArticleBridge {
             val bridge = IsolatedWorldArticleBridge(view, active, current)
             if (!view.settings.javaScriptEnabled || view.settings.blockNetworkLoads ||
-                !dev.harwbrowse.ArticleApproval.eligibleUrl(target,originPin)) return bridge
+                !dev.harwbrowse.ArticleApproval.foregroundEligibleUrl(target,originPin)) return bridge
             try {
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) ||
                     !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return bridge

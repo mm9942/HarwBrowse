@@ -356,7 +356,7 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
         val route = selection ?: return null
         if (lock.isLocked || status().phase != ChatGptPhase.CONNECTED ||
             route.destination.account != state.session || grant.route != route ||
-            !WorldPolicy.allowed(grant) || !ArticleApproval.eligibleUrl(grant.url, grant.origin) ||
+            !WorldPolicy.allowed(grant) || !ArticleApproval.eligibleForRoute(grant.url, grant.origin, route.destination.route) ||
             !grant.captureAllowed || !grant.shareWithPage || !grant.restoreAllowed ||
             grant.memory.binding.scope.profile != "normal" || request.schema != 1 ||
             shown.route != route || request.route != route || shown.digest != request.digest ||
