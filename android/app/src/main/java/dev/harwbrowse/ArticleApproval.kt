@@ -142,6 +142,12 @@ internal class ArticleApproval private constructor(val initial:WorldGrant) {
         private val restricted=setOf("syosetu.com","kakuyomu.jp","novel18.syosetu.com")
         fun validKey(key:String)=key.length in 1..512 && key.all {it.code in 33..126}
         fun validModel(model:String)=!model.startsWith("sk-",true) && model.matches(Regex("[A-Za-z0-9._:-]{1,128}"))
+        fun unavailableReason(url:String,origin:String):String {
+            val host=runCatching { URI(url).host?.lowercase() }.getOrNull()
+            if(host!=null && restricted.any {host==it || host.endsWith(".$it")})
+                return "Diese Website erlaubt keine automatische KI-Übersetzung. Kein Text wird übermittelt."
+            return "Für diese Adresse ist keine sichere öffentliche Seitenfreigabe möglich."
+        }
         fun eligibleUrl(url:String,origin:String):Boolean {
             if(!WorldPolicy.eligibleUrl(url,origin)) return false
             val uri=URI(url)

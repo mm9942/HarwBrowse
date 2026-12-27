@@ -59,6 +59,16 @@ class ArticleApprovalTest {
         check(issue(disclose=false)==null && issue(model="bad model")==null)
     }
 
+    @Test fun deniedSiteIsExplainedWithoutChangingItsGate() {
+        for(host in listOf("syosetu.com","ncode.syosetu.com","kakuyomu.jp")) {
+            val site="https://$host"
+            check(!ArticleApproval.eligibleUrl("$site/story",site))
+            check(ArticleApproval.unavailableReason("$site/story",site).contains("Kein Text"))
+        }
+        check(ArticleApproval.eligibleUrl("$origin/news/story",origin))
+        check(ArticleApproval.unavailableReason("$origin/profile",origin).contains("Seitenfreigabe"))
+    }
+
     @Test fun rejectAmbiguousPathsAndAuthorities() {
         for (path in listOf("/..", "/../../story", "/./story", "/a/../story", "//story",
             "/%2e%2e/story", "/story%2fprivate")) {

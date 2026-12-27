@@ -7,7 +7,8 @@ role-specific assignments to the Rust/UniFFI implementation.
 
 - Native Rust source: Harwness PR #242, `473d8d9c49ed3555b4ff3cf51d31198d64522d29`.
 - Shared Kotlin settings, Keystore and local translation consumer:
-  `15576e642500e6c699301278b0ab77ab9b119d54` in the same PR. Export stripping:
+  `15576e642500e6c699301278b0ab77ab9b119d54` in the same PR. The revised shared
+  settings presentation is pinned at `87280c0549f03a5c3072151e51aed1f059620640`. Export stripping:
   `2f2ad21c0b9dbc9d0ce5647a8f98d6e28ae3032b`.
 - ARM64 API 28 Android library built with NDK r28c; bindings generated from
   that exact library, then unneeded static symbols stripped. All 2,861 defined
@@ -25,8 +26,10 @@ role-specific assignments to the Rust/UniFFI implementation.
 ## Visible local API translation
 
 Choose an exact locally configured provider and model for Translation in the
-shared model settings. An available assignment offers the Harwness option in
-the page translation panel. The first native action confirms that the visible
+shared model settings. Harwness is the default explicit page route; the selected
+provider and model are shown in the page translation panel. Other account routes
+are separate, opt-in choices in settings. Missing or unavailable assignments
+show a blocking explanation, never an implicit fallback. The first native action confirms that the visible
 public text may be captured. The second reviews the exact excerpt and
 destination, then submits once through Harwness. The app preserves the original
 source and uses its existing isolated-world foreground probing, ordered alias
@@ -41,6 +44,11 @@ not silently fall back to this local route. Existing protected-domain,
 private-profile, URL, WebView and public-content gates remain in force.
 
 ## Evidence and limits
+
+- Beta 11 provider editor and page route design compiled against the same native
+  ABI; 26 focused browser unit tests passed (ArticleApprovalTest 19,
+  VisiblePagePlanTest 5, TranslationConsentTest 2). The native inference code
+  is unchanged.
 
 - Native host synthetic TCP test: two ordered literals, the exact selected
   model and destination-bound fixture key, provider usage, no second execution,

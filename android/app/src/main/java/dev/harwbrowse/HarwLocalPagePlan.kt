@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -145,11 +146,23 @@ internal class HarwLocalPagePlan private constructor(
     BackHandler {close()}
     DisposableEffect(tab) { onDispose {task?.cancel();run?.let {tab.cancelPlan(it)}} }
     LaunchedEffect(active) {if(active!=null) {delay(120000L);tab.cancelPlan(active)}}
-    Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.48f)
-        .onGloballyPositioned {top=it.positionInWindow().y.toInt();run?.moved(top)},tonalElevation=4.dp) {
-        Column(Modifier.padding(14.dp).verticalScroll(list)) {
-            Text(tab.origin,style=MaterialTheme.typography.titleMedium)
-            Text("Harwness · ${choice.provider} / ${choice.model} · ${target.name}")
+    Surface(Modifier.align(Alignment.BottomCenter).padding(horizontal=12.dp,vertical=10.dp).fillMaxWidth().fillMaxHeight(.48f)
+        .onGloballyPositioned {top=it.positionInWindow().y.toInt();run?.moved(top)},shape=RoundedCornerShape(24.dp),
+        color=MaterialTheme.colorScheme.surfaceContainer,tonalElevation=4.dp) {
+        Column(Modifier.padding(16.dp).verticalScroll(list),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Übersetzung prüfen",style=MaterialTheme.typography.titleLarge)
+                    Text(tab.origin,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                ActionIcon("close","Schließen",action=::close)
+            }
+            Surface(shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    Text(target.name,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+                    Text("${choice.provider} / ${choice.model}",style=MaterialTheme.typography.bodyMedium)
+                }
+            }
             if(shown==null) Text("Ich darf diese sichtbaren öffentlichen Texte übersetzen lassen. Vorschau ohne Netzwerkübertragung.")
             else {
                 Text("API-Ziel: ${active?.review?.endpoint}")
@@ -173,7 +186,7 @@ internal class HarwLocalPagePlan private constructor(
                         } finally {task=null}
                     }
                 }
-            },enabled=top>0) {Text(if(shown==null) "Sichtbare Texte prüfen" else "Über Harwness übersetzen")}
+            },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {Text(if(shown==null) "Sichtbare Texte prüfen" else "Über Harwness übersetzen")}
             TextButton(::close) {Text(if(task==null)"Schließen" else "Anhalten")}
         }
     }

@@ -738,7 +738,10 @@ class MainActivity : ComponentActivity() {
                 onTertiaryContainer = Color(0xFFC4F0E0),
                 primary = Color(0xFFFF80C2), onPrimary = Color(0xFF2B0920)
             )
-            MaterialTheme(colorScheme = scheme) {
+            MaterialTheme(colorScheme = scheme, shapes = Shapes(
+                extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                small = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                medium = androidx.compose.foundation.shape.RoundedCornerShape(22.dp))) {
                 Surface(Modifier.fillMaxSize()) { Browser() }
             }
         }
@@ -1452,8 +1455,18 @@ class MainActivity : ComponentActivity() {
                         "model" -> {
                             dev.harw.mobile.HarwAppProviderSettings()
                             HorizontalDivider()
-                            TranslationAccountSettings(account)
-                            if(account.provider==TranslationProvider.OpenAiApi) {
+                            Text("Seitenübersetzung",style=MaterialTheme.typography.titleLarge)
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                FilterChip(defaults.useHarwProvider,{defaults.useHarwProvider=true},{Text("Harwness")},Modifier.weight(1f))
+                                FilterChip(!defaults.useHarwProvider,{defaults.useHarwProvider=false},{Text("Andere Zugänge")},Modifier.weight(1f))
+                            }
+                            if(defaults.useHarwProvider) {
+                                Text("Verwendet das oben zugeordnete Übersetzungsmodell. Kein zweiter Login notwendig.",style=MaterialTheme.typography.bodyMedium)
+                            } else TranslationAccountSettings(account)
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                Target.entries.forEach {lang -> FilterChip(defaults.target==lang,{defaults.target=lang},{Text(lang.name)})}
+                            }
+                            if(!defaults.useHarwProvider && account.provider==TranslationProvider.OpenAiApi) {
                                 DirectPreferences(defaults,session)
                                 DirectProfileActions(applicationContext,defaults)
                                 PageProviderSettings(defaults,window)

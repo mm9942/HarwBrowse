@@ -64,6 +64,8 @@ internal class DirectDefaults {
     var own by mutableStateOf("")
     var linkChat by mutableStateOf(false)
     var target by mutableStateOf(Target.Deutsch)
+    // Explicit route selection; never fall back to another provider.
+    var useHarwProvider by mutableStateOf(true)
     fun resolve(chat:String):String = if(linkChat) chat else own
 }
 

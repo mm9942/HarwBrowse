@@ -100,7 +100,7 @@ internal fun BoxScope.PageTranslationControls(
     BoxWithConstraints(Modifier.align(Alignment.BottomCenter).padding(horizontal=12.dp,vertical=10.dp)
         .widthIn(max=440.dp).fillMaxWidth()) {
         val stack=maxWidth<316.dp || LocalDensity.current.fontScale>1.2f
-        val cap=if(maxHeight<330.dp)maxHeight else minOf(maxHeight,maxOf(232.dp,maxHeight*.52f))
+        val cap=if(maxHeight<330.dp)maxHeight else minOf(maxHeight,maxOf(232.dp,maxHeight*.62f))
         Surface(Modifier.fillMaxWidth().heightIn(max=cap).semantics {paneTitle="Seite übersetzen"},
             shape=RoundedCornerShape(22.dp),color=c.surfaceContainer,
             border=BorderStroke(1.dp,c.outlineVariant),shadowElevation=3.dp) {
@@ -192,9 +192,14 @@ internal fun BoxScope.PageTranslationControls(
                 }
                 if(hasActiveAction) provider(Modifier.fillMaxWidth())
                 else if(providerMenu!=null && idle) providerMenu()
-                else if(stack || idle && directConsent!=null && hasProvider) {
-                    provider(Modifier.fillMaxWidth())
-                    Box(Modifier.align(Alignment.End)) {primary()}
+                else if(idle || stack) {
+                    Surface(Modifier.fillMaxWidth().padding(end=4.dp,top=6.dp), shape=RoundedCornerShape(16.dp),
+                        color=c.surfaceContainerLow) { provider(Modifier.fillMaxWidth().padding(horizontal=12.dp)) }
+                    if(idle && hasProvider && unavailable.isNullOrBlank()) {
+                        Button(review,Modifier.fillMaxWidth().padding(end=4.dp,top=8.dp).heightIn(min=50.dp)) {
+                            Text(reviewLabel ?: if(directConsent!=null) "Kostenpflichtig übersetzen" else "Übersetzen")
+                        }
+                    } else Box(Modifier.align(Alignment.End)) {primary()}
                 } else Row(Modifier.fillMaxWidth().padding(end=4.dp),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     provider(Modifier.weight(1f))

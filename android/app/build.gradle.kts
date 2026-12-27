@@ -38,7 +38,7 @@ if (sharedSdk != null) {
         "jni/arm64-v8a/libharw_mobile_ffi.so" to "0751a1fd2816a02182f506716f2ab8543a53ba7d84f0f1fc5a4ee425c8d44a53",
         "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "f2ec7b74b989b53e29f27093546b7f47bab19cdc7dabc06a638c5a36d627792f",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
-        "source/dev/harw/mobile/AppProviderSettings.kt" to "cfbad4044724f66e2d724a0648decf622ce1713e514aab8eae5e8c26bc9fa5ec",
+        "source/dev/harw/mobile/AppProviderSettings.kt" to "a79e9e8a61ca74944384238d7f2886b662056f67ef107534f6cde60dcd5a6fb5",
         "source/dev/harw/mobile/AtomicFileStatus.kt" to "7acb80567fc28f14a10832bc9ac4c0c942dc9aacb8226148c9b5c3ee38583c1d",
         "source/dev/harw/mobile/ProviderKeystore.kt" to "17b712d82cf70ee26ac32afb88c9db30a87d893f22a79627f866263d84b5ba27",
         "source/dev/harw/mobile/WrappedKeyDomain.kt" to "6542391c5aac9365363393baba5606c326154851c165ce3619041551249b7420",
@@ -113,8 +113,8 @@ android {
         buildConfigField("String", "HARW_OWNER_CERT_SHA256", "\"$harwOwnerCertSha256\"")
         minSdk = 28
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.1-beta.10"
+        versionCode = 21
+        versionName = "0.1-beta.11"
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {
