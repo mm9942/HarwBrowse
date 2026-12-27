@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
                 color=if(enabled)c.primary else c.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
             if(enabled) Glyph(if(expanded)"up" else "down",Modifier.size(18.dp))
         }
-        Text("Quellsprache wird automatisch erkannt",style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
+        Text("Quellsprache wird automatisch erkannt. Sprachqualität hängt vom ausgewählten Modell ab.",style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
         if(enabled && expanded) {
             var query by remember {mutableStateOf("")}
             val matches=remember(query) {Target.search(query)}

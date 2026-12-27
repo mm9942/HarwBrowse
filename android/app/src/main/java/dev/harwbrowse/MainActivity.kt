@@ -357,7 +357,10 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         return !closed && checkBroker(view.credentials.invalidate())
     }
     fun credentialStatus(kind: SiteCredential) {
-        if (closed || discarded || demo || isPrivate || !ready || failed || article!=null || sheet || committedUrl!=address) return
+        if (closed || discarded || demo || isPrivate || !ready || failed || article!=null || sheet || committedUrl!=address) {
+            Toast.makeText(context,if(isPrivate)"Anmeldefreigaben sind im privaten Profil deaktiviert." else CredentialStatus.BLOCKED.message,Toast.LENGTH_LONG).show()
+            return
+        }
         val committed=view.credentials.commit(address)
         val status=committed ?: view.credentials.prompt(kind)?.let {view.credentials.respond(it,true)} ?: CredentialStatus.BLOCKED
         if(view.credentials.active!=null) retireStandby()
@@ -893,7 +896,7 @@ class MainActivity : ComponentActivity() {
         var settings by remember { mutableStateOf(false) }
         val webData=remember { WebData() }
         val session=chatSession
-        val defaults=remember {DirectDefaults()}
+        val defaults=remember(options) {DirectDefaults(options)}
         // This free local open-source distribution uses its own registrations.
         // No sign-in or network request is started until the user chooses Connect.
         val plan=remember {ChatGptProvider.eligibleLocalApp(applicationContext)}
@@ -1161,13 +1164,10 @@ class MainActivity : ComponentActivity() {
                 }
                 "autofill" -> { dismiss(); tab.credentialStatus(SiteCredential.AUTOFILL) }
                 "passkey" -> { dismiss(); tab.credentialStatus(SiteCredential.PASSKEY) }
-                "credentialSettings" -> {
-                    dismiss()
-                    val target=if(android.os.Build.VERSION.SDK_INT>=34) "android.settings.CREDENTIAL_PROVIDER" else android.provider.Settings.ACTION_SETTINGS
-                    try {startActivity(android.content.Intent(target))}
-                    catch(_:android.content.ActivityNotFoundException) {
+                "credentialSettings" -> show("login")
+                "openAndroidCredentialSettings" -> {
+                    if(!openAndroidCredentialSettings(this))
                         Toast.makeText(this,"Öffne in Android die Einstellungen für Passwörter, Passkeys und Autofill.",Toast.LENGTH_LONG).show()
-                    }
                 }
                 "revoke" -> { dismiss(); tab.revoke() }
                 "more" -> dock=Dock.More
@@ -1615,7 +1615,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Text("Eine Statusfreigabe verbindet weder den Chat noch die Seitenübersetzung.")
                         }
-                        "login" -> BlockedFeature(Capability.LOGIN)
+                        "login" -> CredentialSettingsPane {action("openAndroidCredentialSettings")}
                         "extensions" -> BlockedFeature(Capability.EXTENSIONS)
                         "model" -> {
                             BrowserProviderSettings(account)

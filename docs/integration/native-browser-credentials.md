@@ -3,8 +3,13 @@
 HarwBrowse delegates credentials to Android and the chosen credential provider,
 never to an LLM, Harwness, a website script bridge or browser memory. Android
 owns the user choice (e.g. Proton Pass, Google Password Manager or another
-installed provider). The Browser menu and privacy settings link to Android's
-credential-provider settings on API 34+; older devices open system settings.
+installed provider). The Browser menu, searchable settings and privacy settings
+lead to one Passkeys and Autofill screen with real framework capability status.
+The Android settings action opens a system-only resolved account settings
+activity (with system settings fallback), without a URL, provider identifier,
+package enrollment, credential or account data. OEMs may require finding
+the password/passkey setting inside Android. The platform status does not
+claim a particular password manager has approved this browser.
 
 ## Document-scoped activation
 
@@ -45,3 +50,21 @@ browser identity. Default browser URL handling and provider registration are
 separate future integration/qualification tasks.
 
 44 focused Kotlin unit tests passed (11 credential broker, 19 article policy, 8 isolated-world and 6 visible-plan). No physical device credential or actual provider admission is claimed.
+
+
+The previous settings route displayed a generic blocked feature although
+the broker was already wired, and launched the provider-enrollment intent
+without its required package URI. That enrollment intent is for apps that
+provide credentials, not browser consumers. See
+[AOSP Settings constants](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r2/core/java/android/provider/Settings.java)
+and
+[AOSP Settings intent routing](https://android.googlesource.com/platform/packages/apps/Settings/+/25d8e56c538/AndroidManifest.xml).
+The new route deliberately opens general account settings and only an
+OS/system handler; no direct selection or unsupported provider claim.
+
+Stabilization evidence: Compose navigation through the actual searchable settings
+failed before the change because the actionable Android row did not exist.
+After the source fix the real route passes, alongside system-action fallback,
+credential broker and WebView lifecycle regressions. The combined 40 focused
+Kotlin/Robolectric tests (12 suites) also cover persistent output-language
+selection. No device password-manager or passkey exchange was performed.

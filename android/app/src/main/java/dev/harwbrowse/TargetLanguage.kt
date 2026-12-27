@@ -53,3 +53,14 @@ internal class Target private constructor(val code:String) {
         }
     }
 }
+
+
+/** Persist a catalog code, never a free-form instruction. */
+internal object TargetPreference {
+    private const val KEY="translation-target-language"
+    fun read(preferences:android.content.SharedPreferences):Target =
+        runCatching {preferences.getString(KEY,null)?.let(Target::fromCode)}.getOrNull() ?: Target.Deutsch
+    fun write(preferences:android.content.SharedPreferences,target:Target) {
+        preferences.edit().putString(KEY,target.code).apply()
+    }
+}

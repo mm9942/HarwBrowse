@@ -63,12 +63,21 @@ internal fun browserContentInsets(safeDrawing:WindowInsets,displayCutout:WindowI
     }
 }
 
-internal class DirectDefaults {
+internal class DirectDefaults(private val preferences:android.content.SharedPreferences?=null) {
+    // The global output language alone is a harmless app-private preference.
+    // No source language, URL, text, provider credential or approval is stored.
+    private var targetState by mutableStateOf(preferences?.let(TargetPreference::read) ?:Target.Deutsch)
     // Never serialized by DirectProfile or shared with Chat.
     var pageKey by mutableStateOf("")
     var own by mutableStateOf("")
     var linkChat by mutableStateOf(false)
-    var target by mutableStateOf(Target.Deutsch)
+    var target:Target
+        get()=targetState
+        set(value) {
+            if(value==targetState)return
+            targetState=value
+            preferences?.let {TargetPreference.write(it,value)}
+        }
     // Explicit route selection; never fall back to another provider.
     var useHarwProvider by mutableStateOf(true)
     fun resolve(chat:String):String = if(linkChat) chat else own

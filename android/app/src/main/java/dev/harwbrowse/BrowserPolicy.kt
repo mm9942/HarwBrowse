@@ -25,7 +25,6 @@ internal enum class Capability(val label: String, val reason: String) {
     TOR("Tor und .onion", "Kein geprüfter Browser-Netzweg"),
     VPN("Harw-VPN", "Keine bestätigte VPN-Kopplung"),
     PRIVATE("Private Profile", "Keine getrennten Speicherbereiche"),
-    LOGIN("Passkeys und Autofill-Auswahl", "Keine geprüfte Browser-Integration"),
     EXTENSIONS("Erweiterungen", "Kein Erweiterungshost")
 }
 

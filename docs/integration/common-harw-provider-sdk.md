@@ -154,3 +154,12 @@ The common native SDK source is pinned to Harwness `1c70f915392ff0d184f37e5ca141
 A same-URL navigation receives a unique isolated world and message channel. Retiring one navigation immediately revokes local authority and defers native hook removal to the UI queue; it cannot unregister another navigation's channel. Renderer death clears local credential and search leases, pending callbacks and translation permits before best-effort detach/destroy. Native navigation commands suppress synchronous re-entry and report preparation failure without replaying reload.
 
 Verification at the exact SDK pin: 168 focused Kotlin/Robolectric tests (24 suites, no failures/errors/skips), including reentrant reload, failed preparation without replay, repeated renderer loss and late navigation, and navigation-unique isolated channel. Four real headless Chromium synthetic suites pass, including the 87-slot inventory, line-broken prose, tolerated cosmetic changes, stale protected text rejection, exact patch and restore. Harwness native synthetic TCP proves two parallel model requests without reordering the final patch, not physical-device or live-account inference. No device crash reproduction or Android instrumentation acceptance yet. No application version change or release APK.
+
+The browser stores only the catalog-backed output-language code in app-private
+preferences, separate from account/provider configuration and from site data.
+A fresh page or activity instance retains the output language; input stays
+`und` and is detected by the model. Invalid or malformed saved values use
+German, never become instructions; a catalog entry is a choice, not a
+guarantee that a selected model supports that language at equal quality.
+The tests cover Chinese script variants and Japanese, malformed storage,
+profile import and separation from provider/model data.
