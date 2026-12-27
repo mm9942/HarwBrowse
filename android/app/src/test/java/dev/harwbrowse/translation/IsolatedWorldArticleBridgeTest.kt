@@ -23,6 +23,17 @@ class IsolatedWorldArticleBridgeTest {
             Target.Deutsch, Usage(1, 512, 0)), publicArticle = true, scriptsAllowed = true,
         privacyAllows = true, captureAllowed = true, shareWithPage = true, restoreAllowed = true)
 
+    @Test fun handshakeAcceptsIsolatedSignalBeforeNativeUrlCommit() {
+        // WebView.url may still identify the previous document when the exact
+        // origin-scoped isolated world emits its document-start signal.
+        check(WorldHandshake.accepts(true, true, origin, origin, "ready:nonce", "nonce", false, true))
+        check(!WorldHandshake.accepts(true, false, origin, origin, "ready:nonce", "nonce", false, true))
+        check(!WorldHandshake.accepts(true, true, "https://other.example", origin, "ready:nonce", "nonce", false, true))
+        check(!WorldHandshake.accepts(true, true, origin, origin, "ready:old", "nonce", false, true))
+        check(!WorldHandshake.accepts(true, true, origin, origin, "ready:nonce", "nonce", true, true))
+        check(!WorldHandshake.accepts(true, true, origin, origin, "ready:nonce", "nonce", false, false))
+    }
+
     @Test fun readyOnlyForTheIntendedMainDocument() {
         check(WorldPolicy.ready(grant, grant, origin, true, url))
         check(!WorldPolicy.ready(grant, grant, origin, false, url))

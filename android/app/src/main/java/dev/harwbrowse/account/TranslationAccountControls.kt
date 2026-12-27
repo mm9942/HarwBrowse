@@ -82,7 +82,10 @@ internal fun TranslationAccountSettings(account: TranslationAccount) {
                 SiwcStage.ListenerReady -> "Lokaler Rückruf-Port ist bereit"
                 SiwcStage.BrowserOpened -> "Browser geöffnet · warte auf Freigabe und Rückruf"
                 SiwcStage.CallbackReceived -> "Rückruf empfangen · tausche Code aus"
-                SiwcStage.CodeExchanged -> "Token empfangen · prüfe Identität und Rechte"
+                SiwcStage.CodeExchanged -> "Token empfangen · prüfe Typ, Laufzeit und Rechte"
+                SiwcStage.TokenEnvelopeVerified -> "Tokenformat und Rechte bestätigt · lade Signaturschlüssel"
+                SiwcStage.SigningKeysLoaded -> "Signaturschlüssel geladen · prüfe Zugriffstoken"
+                SiwcStage.AccessTokenVerified -> "Zugriffstoken bestätigt · prüfe Identität"
                 SiwcStage.IdentityVerified -> "Identität und Rechte geprüft · speichere verschlüsselt"
                 SiwcStage.Stored -> "Anmeldung verschlüsselt gespeichert"
             }

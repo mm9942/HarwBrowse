@@ -59,6 +59,28 @@ class ChatGptProviderTest {
         assertNull(SiwcFailure(SiwcFailureKind.CallbackTimeout).message)
     }
 
+    @Test fun signedTokenIssuedDuringNetworkExchangeUsesVerificationClock() {
+        val pair=java.security.KeyPairGenerator.getInstance("RSA").apply {initialize(2048)}.generateKeyPair()
+        val pub=pair.public as java.security.interfaces.RSAPublicKey
+        fun unsigned(v:java.math.BigInteger)=v.toByteArray().let {if(it[0]==0.toByte()) it.copyOfRange(1,it.size) else it}
+        val jwks=JSONObject().put("keys",org.json.JSONArray().put(JSONObject()
+            .put("kid","fixture").put("kty","RSA").put("alg","RS256").put("use","sig")
+            .put("n",siwcBase64(unsigned(pub.modulus))).put("e",siwcBase64(unsigned(pub.publicExponent)))))
+        val header=siwcBase64("""{"alg":"RS256","kid":"fixture"}""".toByteArray())
+        val payload=siwcBase64(JSONObject().put("iss",SiwcIssuer).put("aud",SiwcResource)
+            .put("nbf",1005L).put("iat",1005L).put("exp",1010L).put("client_id",client)
+            .put("sub","fixture-subject").toString().toByteArray())
+        val signed="$header.$payload"
+        val signature=java.security.Signature.getInstance("SHA256withRSA").apply {
+            initSign(pair.private);update(signed.toByteArray())
+        }.sign()
+        val token="$signed.${siwcBase64(signature)}"
+        assertTrue(runCatching {verifySiwcJwt(token,jwks,SiwcResource,1000L,client)}.isFailure)
+        assertEquals("fixture-subject",verifySiwcJwt(token,jwks,SiwcResource,1005L,client).getString("sub"))
+        assertTrue(runCatching {verifySiwcJwt(token,jwks,SiwcResource,1010L,client)}.isFailure)
+        assertTrue(runCatching {verifySiwcJwt(token,jwks,"https://wrong.example",1005L,client)}.isFailure)
+    }
+
     @Test fun noDeploymentGrantMeansNoSignInOrRequests() = runBlocking {
         val provider = ChatGptProvider()
         assertFalse(provider.restore().canConnect)

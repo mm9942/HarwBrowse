@@ -165,6 +165,25 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     private var expectedPage:String?=null
     private var preparedEpoch:Long?=null
     val pagePrepared get()=standby?.state==WorldState.Ready && preparedEpoch==slot.epoch
+    fun channelProblem(url:String):String {
+        if(!currentArticle(url)) return "Die HTTPS-Seite ist noch nicht sicher im Vordergrund bestätigt."
+        if(!IsolatedWorldArticleBridge.supported()) {
+            val version=runCatching {androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context)?.versionName}
+                .getOrNull()?.take(64) ?: "unbekannt"
+            return "Android System WebView ($version) unterstützt noch keine isolierten JavaScript-Kanäle. Aktualisiere WebView im Play Store."
+        }
+        return if(standby?.state==WorldState.Waiting && expectedPage==url && preparedEpoch==slot.epoch)
+            "Der isolierte Kanal hat noch nicht geantwortet. Öffne die Seite bei Bedarf erneut."
+        else "Der isolierte Kanal wurde für dieses Dokument nicht eingerichtet. Öffne die Seite erneut."
+    }
+    fun canRetryChannel(expected:EngineSlot,url:String):Boolean = sheet && slot===expected &&
+        !pagePrepared && currentArticle(url) && ArticleApproval.foregroundEligibleUrl(url,origin) &&
+        article==null && permission==null && paired==null && planSession==null && IsolatedWorldArticleBridge.supported()
+    fun retryChannel(expected:EngineSlot,url:String,selected:()->Boolean):Boolean {
+        if(!selected() || !canRetryChannel(expected,url)) return false
+        // Explicit fresh GET; never replay a POST or silently transfer page data.
+        return navigateDirect(url) { selected() && slot===expected && currentArticle(url) }
+    }
     private fun retireStandby() {
         val old=standby
         standby=null

@@ -203,7 +203,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         !localMode && !direct && planChoice==null -> "Keine Freigabe für den Seitenversand über diesen Anbieter."
         direct && !connected -> "Zugang und Modell in den Einstellungen auswählen."
         bridge==null && (!tab.pagePrepared || !tab.currentArticle(url)) ->
-            "Für dieses Dokument fehlt ein bestätigter isolierter WebView-Kanal."
+            tab.channelProblem(url)
         else -> null
     }
     val applied=!activeVisit && bridge?.undoAvailable()==true
@@ -315,8 +315,14 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         directConsent=if(localMode || planChoice!=null) null else "Ich darf die geladenen öffentlichen Texte und Menüs auch außerhalb des Bildschirms an OpenAI senden.$grouping Die Website sieht die Übersetzung. Für diese Seite bis zu 3 Minuten, höchstens 8 Anfragen mit je 2.048 Ausgabetoken."+estimate,
         directStatus=display,stopDirect=if(inProgress) ::stop else null,
         jobMenu=if(!activeVisit || visit==null) ({
+            if(bridge==null && !inProgress && tab.canRetryChannel(slot,url)) {
+                TextButton({
+                    if(!tab.retryChannel(slot,url) {selected(tab)})
+                        android.widget.Toast.makeText(tab.view.context,"Seite konnte nicht erneut geöffnet werden.",android.widget.Toast.LENGTH_LONG).show()
+                },Modifier.fillMaxWidth()) {Text("Seite für Übersetzung neu öffnen")}
+                Text("Ein erneutes Öffnen verwirft eventuell Seiteneingaben. Es sendet keine Übersetzungsanfrage.",style=MaterialTheme.typography.bodySmall)
+            }
             localMenu?.invoke()
-
         }) else ({
             val shown=commands?.observation
             Text("Schließen beendet die Seitenfreigabe. Ein Auftrag auf dem Server kann weiterlaufen.",

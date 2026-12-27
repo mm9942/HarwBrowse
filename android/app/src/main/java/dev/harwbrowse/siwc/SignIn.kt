@@ -116,7 +116,7 @@ private fun siwcRandomValue(): String = siwcBase64(ByteArray(32).also(Random::ne
 
 internal fun siwcBase64(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
-internal enum class SiwcStage { Starting, ListenerReady, BrowserOpened, CallbackReceived, CodeExchanged, IdentityVerified, Stored }
+internal enum class SiwcStage { Starting, ListenerReady, BrowserOpened, CallbackReceived, CodeExchanged, TokenEnvelopeVerified, SigningKeysLoaded, AccessTokenVerified, IdentityVerified, Stored }
 internal enum class SiwcFailureKind { CallbackTimeout, ListenerUnavailable, Denied, InvalidResponse }
 internal class SiwcFailure(val kind: SiwcFailureKind = SiwcFailureKind.InvalidResponse) : Exception()
 internal fun hasPlan(scope: String) = scope.split(' ').containsAll(
@@ -160,7 +160,7 @@ private fun JSONObject.token(key: String) = requireNotNull(string(key)).also { t
     require(token.length in 1..24576 && token.all { it in '!'..'~' })
 }
 
-private fun verify(token: String, jwks: JSONObject, audience: String, now: Long, client: String = audience): JSONObject {
+internal fun verifySiwcJwt(token: String, jwks: JSONObject, audience: String, now: Long, client: String = audience): JSONObject {
     val jwt = token.split('.')
     require(jwt.size == 3 && jwt.all { it.isNotEmpty() })
     val decoder = Base64.getUrlDecoder()
@@ -215,27 +215,32 @@ internal class Credentials(
 
 private fun exchange(client: String, form: List<Pair<String, String>>, subject: String?,
                      nonce: String?, previous: Credentials? = null, onStage: (SiwcStage) -> Unit = {}): Credentials {
-    val now = Instant.now().epochSecond
     val response = openAiJson("/api/accounts/oauth/token",
         siwcForm(form + listOf("client_id" to client, "resource" to SiwcResource)).encodeToByteArray())
+    // Clock for lifetime starts when the response arrives, not before a
+    // remote token exchange that can take seconds and issue a later nbf/iat.
+    val receivedAt = Instant.now().epochSecond
     onStage(SiwcStage.CodeExchanged)
     require(response.string("token_type").equals("Bearer", ignoreCase = true))
     val scope = if (response.has("scope")) requireNotNull(response.string("scope")) else requireNotNull(previous).scope
     if (!hasPlan(scope)) throw SiwcFailure(SiwcFailureKind.Denied)
     val lifetime = requireNotNull(response.integer("expires_in"))
     require(lifetime in 1..86400)
+    onStage(SiwcStage.TokenEnvelopeVerified)
     val keys = openAiJson("/.well-known/jwks.json")
+    onStage(SiwcStage.SigningKeysLoaded)
     val access = response.token("access_token")
     val refresh = response.token("refresh_token")
-    val claims = verify(access, keys, SiwcResource, now, client)
+    val claims = verifySiwcJwt(access, keys, SiwcResource, Instant.now().epochSecond, client)
     require(claims.string("client_id") == client && hasPlan(requireNotNull(claims.string("scope"))))
     // Resource and OIDC subjects may be pairwise. Pin each in its own namespace.
     val accessSubject = requireNotNull(claims.string("sub"))
     require(accessSubject.isNotBlank() && accessSubject.length <= 1024 && accessSubject.none(Char::isISOControl))
     if (previous != null) require(siwcEqual(previous.accessSubject, accessSubject))
+    onStage(SiwcStage.AccessTokenVerified)
     val idToken = if (nonce != null) response.token("id_token") else requireNotNull(previous).identity
     val verified = if (nonce != null) {
-        val id = verify(idToken, keys, client, now)
+        val id = verifySiwcJwt(idToken, keys, client, Instant.now().epochSecond)
         require(siwcEqual(nonce, id.string("nonce")))
         requireNotNull(id.string("sub")).also {
             require(it.isNotBlank() && it.length <= 1024 && it.none(Char::isISOControl))
@@ -248,7 +253,7 @@ private fun exchange(client: String, form: List<Pair<String, String>>, subject: 
         is String -> date.toLongOrNull() ?: Instant.parse(date).epochSecond
         else -> throw SiwcFailure()
     }
-    val expiry = minOf(now + lifetime, requireNotNull(claims.integer("exp")))
+    val expiry = minOf(receivedAt + lifetime, requireNotNull(claims.integer("exp")))
     require(expiry > Instant.now().epochSecond)
     onStage(SiwcStage.IdentityVerified)
     return Credentials(client, verified, accessSubject, access, refresh, idToken, scope, expiry, earliest)

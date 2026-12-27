@@ -83,21 +83,35 @@ internal object WorldPolicy {
             RegexOption.IGNORE_CASE).containsMatchIn(text)
 }
 
-// Document-end handshake only. No DOM walking, grant, model, text or network
+// A signal from the isolated, origin-pinned main frame is not an approval.
+// The native URL can lag the renderer at document start. The exact target is
+// checked in WorldCode, and native commit/finish/slot/URL are checked separately
+// in bindCurrent before any DOM command or model access.
+internal object WorldHandshake {
+    fun accepts(sameView:Boolean,main:Boolean,origin:String,pin:String,message:String?,
+                key:String,hasGrant:Boolean,enabled:Boolean):Boolean =
+        sameView && main && origin==pin && message=="ready:$key" && !hasGrant && enabled
+}
+
+// Document-start handshake only. No DOM walking, grant, model, text or network
 // traffic during normal navigation. A proxy cannot be used until bindCurrent.
 internal class IsolatedWorldArticleBridge private constructor(
     private val view: WebView, private val active: () -> Boolean, private val current: () -> WorldGrant?
 ) {
     companion object {
         private const val CHANNEL = "HarwArticleSignal"
+        fun supported():Boolean = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
+        }.getOrDefault(false)
         fun prepare(view:WebView, target:String, originPin:String, active:()->Boolean,
                     current:()->WorldGrant?):IsolatedWorldArticleBridge {
             val bridge = IsolatedWorldArticleBridge(view, active, current)
             if (!view.settings.javaScriptEnabled || view.settings.blockNetworkLoads ||
                 !dev.harwbrowse.ArticleApproval.foregroundEligibleUrl(target,originPin)) return bridge
             try {
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) ||
-                    !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return bridge
+                // This one feature covers isolated injection, listener and reply proxy.
+                // DOCUMENT_START_SCRIPT is the separate legacy page-world API.
+                if (!supported()) return bridge
                 val world = WebViewCompat.getExecutionWorld(view, "HarwArticleIsolatedV1")
                 val origins = setOf(originPin)
                 WebViewCompat.addWebMessageListener(view, CHANNEL, origins, world) {
@@ -109,8 +123,9 @@ internal class IsolatedWorldArticleBridge private constructor(
                         return@addWebMessageListener
                     }
                     if (bridge.state == WorldState.Waiting && message.data == "ready:" + bridge.key) {
-                        if (!view.settings.javaScriptEnabled || view.settings.blockNetworkLoads ||
-                            view.url!=target || current()!=null) {
+                        if (!WorldHandshake.accepts(sender===view,main,origin.toString(),originPin,
+                                message.data,bridge.key,current()!=null,
+                                view.settings.javaScriptEnabled && !view.settings.blockNetworkLoads)) {
                             bridge.invalidate()
                         } else {
                             // Stop future injection. The current isolated script remains in this document.
@@ -129,7 +144,7 @@ internal class IsolatedWorldArticleBridge private constructor(
                 }
                 bridge.removeListener = { WebViewCompat.removeWebMessageListener(view, world, CHANNEL) }
                 bridge.handler = WebViewCompat.addJavaScriptOnEvent(view, WorldCode.forNavigation(target,bridge.key),
-                    WebViewCompat.INJECTION_EVENT_DOCUMENT_END, origins, world)
+                    WebViewCompat.INJECTION_EVENT_DOCUMENT_START, origins, world)
                 bridge.state = WorldState.Waiting
             } catch (_: RuntimeException) {
                 bridge.dispose(WorldState.NativePanel)
@@ -138,7 +153,7 @@ internal class IsolatedWorldArticleBridge private constructor(
         }
     }
 
-    // A document-end notification may precede commit. The owner calls this only
+    // The document-start notification normally precedes commit. The owner calls this only
     // after both native commit and finish, for this exact prepared navigation.
     fun bindCurrent(grant:WorldGrant, committed:EngineSlot):Boolean {
         if(state!=WorldState.Ready || navigation.isNotEmpty() || proxy==null ||
