@@ -43,9 +43,16 @@ internal interface HarwChatPermit:AutoCloseable {
     fun cancel()
 }
 
+/** Whole-document authority is bound to the exact foreground engine and visit,
+ * never to a scroll offset, panel height, or visual viewport geometry.
+ * The renderer independently revalidates the frozen text before each effect. */
+internal fun loadedDocumentLeaseCurrent(closed:Boolean, sameSurface:Boolean, currentArticle:Boolean,
+                                        sheet:Boolean, now:Long, until:Long, undoOnly:Boolean):Boolean =
+    !closed && sameSurface && currentArticle && (undoOnly || (sheet && now<until))
+
 internal class HarwLocalPagePlan private constructor(
     private val tab:Tab, private val choice:HarwPageChoice, override val grant:WorldGrant,
-    private val window:PageWindow, private val until:Long
+    private val until:Long
 ):ForegroundPageReview {
     private var closed=false
     private var submitted=false
@@ -61,7 +68,9 @@ internal class HarwLocalPagePlan private constructor(
         fun start(tab:Tab, choice:HarwPageChoice,target:Target, panelTop:Int):HarwLocalPagePlan? {
             if(!tab.sheet || !tab.pagePrepared || !tab.currentArticle(tab.address) ||
                 !ArticleApproval.foregroundEligibleUrl(tab.address,tab.origin)) return null
-            val window=PageWindow.read(tab,panelTop) ?: return null
+            // Establish the visible foreground at admission; geometry is not
+            // an ongoing authorization dimension for a whole-document grant.
+            PageWindow.read(tab,panelTop) ?: return null
             fun nonce()=UUID.randomUUID().toString()
             val route=TranslationRoute(Destination(nonce(),HARW_LOCAL_ROUTE,choice.model,nonce()),target,Usage(1,4096,0))
             val memory=ScopeStore.Key(ScopeStore.Binding(ScopeStore.Scope("normal",ScopeStore.Kind.Site,tab.origin),
@@ -69,21 +78,22 @@ internal class HarwLocalPagePlan private constructor(
             val grant=WorldGrant(nonce(),tab.address,tab.origin,tab.slot,nonce(),tab.slot.revision,memory,route,
                 publicArticle=true,scriptsAllowed=tab.scripts,privacyAllows=tab.currentArticle(tab.address),
                 captureAllowed=true,shareWithPage=true,restoreAllowed=true,loadedDocument=true)
-            val run=HarwLocalPagePlan(tab,choice,grant,window,SystemClock.elapsedRealtime()+180000L)
+            val run=HarwLocalPagePlan(tab,choice,grant,SystemClock.elapsedRealtime()+180000L)
             if(!tab.bindPlan(run)) {run.close(); return null}
             return run
         }
     }
 
     override fun current():WorldGrant? {
-        if(closed || tab.slot!==grant.surface || !tab.currentArticle(grant.url)) return null
-        if(restoredOnly) return grant.copy(captureAllowed=false,shareWithPage=false)
-        if(!tab.sheet || SystemClock.elapsedRealtime()>=until || PageWindow.read(tab,window.panelTop)!=window) return null
-        return grant
+        if(!loadedDocumentLeaseCurrent(closed,tab.slot===grant.surface,tab.currentArticle(grant.url),
+                tab.sheet,SystemClock.elapsedRealtime(),until,restoredOnly)) return null
+        return if(restoredOnly) grant.copy(captureAllowed=false,shareWithPage=false) else grant
     }
     override fun moved(top:Int?) {
-        if(!closed && !restoredOnly && (top==null || top!=window.panelTop ||
-            PageWindow.read(tab,top)!=window)) tab.cancelPlan(this)
+        // A scroll callback supplies null and panel reflow a new top. Neither
+        // changes the loaded document identity. Actual loss of foreground,
+        // visit or consent still cancels; JavaScript checks exact source.
+        if(!closed && !restoredOnly && current()==null) tab.cancelPlan(this)
     }
     fun stopForUndo() {
         restoredOnly=true

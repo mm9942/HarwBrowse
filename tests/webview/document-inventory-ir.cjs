@@ -6,7 +6,7 @@ const path = require('node:path');
 const source = fs.readFileSync(path.resolve(__dirname,'../../android/app/src/main/java/dev/harwbrowse/translation/IsolatedWorldArticleBridge.kt'),'utf8');
 const bootstrap = source.split('val bootstrap = """')[1].split('""".trimIndent()')[0];
 const url='https://fiction.example/story', key='fixture-document';
-const fixture=`<!doctype html><meta charset="utf-8"><style>body{margin:0;font:20px sans-serif} header,main{padding:10px} nav{display:flex;gap:12px} svg{width:24px;height:24px} p{margin:25px 0}.hidden{display:none} iframe{display:none}</style>
+const fixture=`<!doctype html><meta charset="utf-8"><style>body{margin:0;font:20px sans-serif;overflow-anchor:none} header,main{padding:10px} nav{display:flex;gap:12px} svg{width:24px;height:24px} p{margin:25px 0}.hidden{display:none} iframe{display:none}</style>
 <header><nav><a href="/home"><svg></svg><span><span>ホーム</span></span></a><a href="/rank"><span>ランキング</span></a></nav></header>
 <div><span>公開カテゴリ</span></div><main><h1>物語の始まり</h1><a href="/register"><span><b>登録する</b></span></a><button type="button"><span><span>詳細</span></span></button><div id="carousel"><img alt=""/></div>${Array.from({length:80},(_,i)=>`<p>文章の段落 ${i+1}</p>`).join('')}<h2><a href="/next">次の話</a></h2><form><input type="search" value="DO_NOT_CAPTURE"/><button type="submit">検索</button><span>FORM_PRIVATE</span></form><iframe src="https://frame.example/"></iframe><div data-private>PRIVATE_VALUE</div><div class="hidden"><p>HIDDEN_VALUE</p><input type="password" value="SECRET_VALUE"/></div></main>`;
 (async()=>{
@@ -24,16 +24,38 @@ assert(all.every(r=>!/PRIVATE|HIDDEN|SECRET|DO_NOT_CAPTURE/.test(r[0])),'no form
 assert(all.some(r=>r[0]==='文章の段落 80')&&all.some(r=>r[0]==='ホーム')&&all.some(r=>r[0]==='詳細'&&r[2]==='button'));
 const original=all.map(r=>r[0]);const translated=original.map((_,i)=>`Deutsch ${i+1}`);
 assert.deepEqual(await command('read',[0,512,0,-2,true,false]),[],'inventory is single use');
-assert.deepEqual(await command('check',original),[key,true]);assert.deepEqual(await command('apply',original,translated),[key,true]);
-assert.equal(await page.evaluate(()=>scrollY),0);assert.deepEqual(await page.locator('a').evaluateAll(a=>a.map(x=>x.getAttribute('href'))),links);
+assert.deepEqual(await command('check',original),[key,true]);
+// Only exact frozen slots may be sent or patched. A user scroll, a cosmetic
+// class mutation and layout-only displacement of the same text must not revoke.
+await page.evaluate(()=>{
+  document.body.style.paddingTop='16px';
+  document.querySelector('main > p').classList.add('cosmetic');
+  document.querySelector('#carousel').replaceChildren(document.createElement('img'));
+  scrollTo(0,600);
+});
+const scrollBefore=await page.evaluate(()=>scrollY);
+assert(scrollBefore>0);
+assert.deepEqual(await command('check',original),[key,true]);
+assert.deepEqual(await command('apply',original,translated),[key,true]);
+assert.equal(await page.evaluate(()=>scrollY),scrollBefore);assert.deepEqual(await page.locator('a').evaluateAll(a=>a.map(x=>x.getAttribute('href'))),links);
 assert.deepEqual(await command('undo',translated,original),[key,true]);assert.equal(await page.locator('main > p').nth(79).textContent(),'文章の段落 80');
-console.log('PASS one document inventory (87 slots), one exact patch, undo, private exclusion, no scroll or changed links');
+console.log('PASS one document inventory (87 slots), one exact patch, undo, private exclusion, no automatic scroll or changed links; tolerated user scroll, cosmetic/layout and unrelated carousel changes');
 await page.reload();const freshTree=await cdp.send('Page.getFrameTree');const fresh=await cdp.send('Page.createIsolatedWorld',{frameId:freshTree.frameTree.frame.id,worldName:'HarwDocumentStale'});
 async function freshEval(expression){const r=await cdp.send('Runtime.evaluate',{expression,contextId:fresh.executionContextId,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
 await freshEval(`globalThis.HarwArticleSignal={postMessage(){}};${bootstrap.replace('__NAV_DATA__',Buffer.from(JSON.stringify([url,key])).toString('base64'))}`);
 const freshCommand=(op,arg,after=null)=>freshEval(`globalThis.__harwWorldV1(${JSON.stringify([key,op,url,arg,after])})`).then(JSON.parse);
 const first=await freshCommand('read',[0,512,0,-2,true,false]);assert.equal(first[1].length,87);
-const originals=first[1].map(r=>r[0]);await page.locator('main > p').nth(79).evaluate(x=>{x.textContent='Changed after document consent'});
+const originals=first[1].map(r=>r[0]);
+// A new form focus or CSS-hidden captured target must still prevent dispatch.
+await page.locator('input[type=search]').focus();
+assert.deepEqual(await freshCommand('check',originals),[key,false]);
+await page.locator('input[type=search]').evaluate(x=>x.blur());
+await page.locator('main > p').nth(79).evaluate(x=>x.classList.add('hidden'));
+assert.deepEqual(await freshCommand('check',originals),[key,false]);
+await page.locator('main > p').nth(79).evaluate(x=>x.classList.remove('hidden'));
+assert.deepEqual(await freshCommand('check',originals),[key,true]);
+// CharacterData/structural changes still revoke, including after scrolling.
+await page.locator('main > p').nth(79).evaluate(x=>{x.textContent='Changed after document consent'});
 assert.deepEqual(await freshCommand('check',originals),[key,false]);assert.deepEqual(await freshCommand('apply',originals,originals.map(()=> 'Wrong')),[key,false]);
 console.log('PASS stale offscreen source prevents whole-document patch');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exit(1)});

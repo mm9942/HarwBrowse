@@ -820,7 +820,7 @@ internal object WorldCode {
       }
       // Only normal-flow, already laid out boxes outside the viewport qualify.
       // Do not move the viewport, inspect frames, or force lazy content to render.
-      function visible(node,block=null) {
+      function visible(node,block=null,positionSensitive=true) {
         if (node.length>1024) return false;
         const p = node.parentElement;
         const layout=edges(node,block);
@@ -848,7 +848,13 @@ internal object WorldCode {
         const boxes = Array.from(range.getClientRects());
         if (!boxes.length || boxes.length>80) return false;
         for (const b of boxes) {
-          if (!(b.width>0 && b.height>0 && b.left>=0 && b.right<=innerWidth &&
+          if (!(b.width>0 && b.height>0)) return false;
+          // A whole-document check verifies already admitted exact literals.
+          // Reflow, changing viewport or an unrelated overlay cannot expand
+          // this inventory. Keep semantic, content and visibility checks above,
+          // but never rerun the original viewport hit test on these targets.
+          if (!positionSensitive) continue;
+          if (!(b.left>=0 && b.right<=innerWidth &&
                 b.top+scrollY>=0 && b.bottom+scrollY<=doc.documentElement.scrollHeight+1)) return false;
           if (ceiling>0) {
             const v=window.visualViewport;
@@ -941,6 +947,21 @@ internal object WorldCode {
             original:group.members.map(n=>({raw:n.data,parent:n.parentElement}))};
         });
       }
+      // Presentation attributes are not document authority. Range/layout and
+      // semantic/visibility checks are rerun before a frozen document effect.
+      // All structural, CharacterData and privacy/role attribute mutations
+      // remain revoking, including ABA changes of captured text.
+      function unsafeRecords(records) {
+        return records.some(r=>!inventory() || r.type!=='attributes' ||
+          !['class','style'].includes(r.attributeName));
+      }
+      function activeSensitive() {
+        return doc.activeElement?.closest('input,textarea,select,[contenteditable],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]') ||
+          Array.from(doc.querySelectorAll('dialog[open],[aria-modal=true]')).some(e=>{
+            const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+            return s.display!=='none' && s.visibility==='visible' && r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight;
+          });
+      }
       function run([key, op, url, arg, after]) {
         if (dead && op !== 'read') return [key,false];
         if (dead || doc !== document || window !== window.top || initial !== url ||
@@ -960,11 +981,7 @@ internal object WorldCode {
             // page. An unrelated search box, hidden form or iframe must not
             // suppress the content IR. Never capture fields, frames or private
             // ancestry; an active form/modal is still a hard stop.
-            if (doc.activeElement?.closest('input,textarea,select,[contenteditable],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]') ||
-                Array.from(doc.querySelectorAll('dialog[open],[aria-modal=true]')).some(e=>{
-                    const r=e.getBoundingClientRect(),s=getComputedStyle(e);
-                    return s.display!=='none' && s.visibility==='visible' && r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight;
-                })) return [];
+            if (activeSensitive()) return [];
             if(!plan) {
               viewport=frame();
               if(!viewport) return [];
@@ -978,7 +995,7 @@ internal object WorldCode {
             }
           }
           if (plan ? (!plan.applied || plan.key!==key || plan.anchor!==anchor ||
-              plan.observer.takeRecords().length || (!wholeDocument() && plan.history.length+plan.nodes.length>=64))
+              unsafeRecords(plan.observer.takeRecords()) || (!wholeDocument() && plan.history.length+plan.nodes.length>=64))
               : anchor!==0) return [];
           if (!ceiling && doc.querySelector('input[type=password],input[autocomplete],textarea,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')) return [];
           const ordered=plan ? plan.ordered : queue(limit);
@@ -1008,7 +1025,7 @@ internal object WorldCode {
           }
           if (!nodes.length) return [key,[],ceiling,scanTruncated || ordered.some(group=>group.id>anchor)];
           const history=plan ? plan.history.concat(plan.nodes) : [];
-          const observer=plan ? plan.observer : new MutationObserver(expire);
+          const observer=plan ? plan.observer : new MutationObserver(records=>{if(unsafeRecords(records))expire();});
           if (ceiling) {
             // Freeze the captured groups, not an unrelated carousel or banner.
             // Before send/apply, every source, parent, role and visible box is
@@ -1027,7 +1044,7 @@ internal object WorldCode {
         }
         if (op==='undoHistory') {
           if (!plan || plan.key!==key || plan.applied || plan.previous!==arg ||
-              !plan.history.length || plan.observer.takeRecords().length) return [key,false];
+              !plan.history.length || unsafeRecords(plan.observer.takeRecords())) return [key,false];
           plan.nodes=plan.history;
           plan.history=[];
           plan.applied=true;
@@ -1037,12 +1054,13 @@ internal object WorldCode {
         }
         const x=plan, undo=op==='undo';
         if (!x || key!==x.key || x.applied!==undo || !Array.isArray(arg) ||
-            arg.length!==x.nodes.length || x.observer.takeRecords().length) return [key,false];
+            arg.length!==x.nodes.length || unsafeRecords(x.observer.takeRecords()) ||
+            (!undo && inventory() && activeSensitive())) return [key,false];
         for (const [i,x] of plan.nodes.entries()) {
           if (x.node.ownerDocument!==doc || !x.node.isConnected || x.node.parentElement !== x.parent ||
               x.parent.childNodes.length!==x.size || x.node.data !== x.expected || arg[i]!==x.wire ||
               (!undo && x.padding && edges(x.node,x.block)?.source!==x.source) ||
-              (!undo && ((!x.block && role(x.parent)!==x.kind) || !visible(x.node,x.block)))) return [key,false];
+              (!undo && (role(x.block||x.parent)!==x.kind || !visible(x.node,x.block,!inventory())))) return [key,false];
         }
         if (op === 'check') return [key,true];
         if ((!undo && op!=='apply') || !Array.isArray(after) || after.length!==x.nodes.length ||

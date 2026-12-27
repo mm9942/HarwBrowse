@@ -75,6 +75,18 @@ class VisiblePagePlanTest {
         check(home.none{it in setOf("reload","translate","memory")})
     }
 
+    @Test fun wholeDocumentLeaseIgnoresViewportGeometryButNotAuthority() {
+        fun valid(closed:Boolean=false,surface:Boolean=true,article:Boolean=true,
+                  sheet:Boolean=true,now:Long=10,until:Long=20,undo:Boolean=false) =
+            loadedDocumentLeaseCurrent(closed,surface,article,sheet,now,until,undo)
+        // The lifetime contract intentionally has no scroll or panel coordinate.
+        check(valid())
+        check(!valid(closed=true) && !valid(surface=false) && !valid(article=false))
+        check(!valid(sheet=false) && !valid(now=20))
+        check(valid(sheet=false,now=30,undo=true))
+        check(!valid(surface=false,undo=true) && !valid(article=false,undo=true))
+    }
+
     @Test fun panelAndRoundingNeverEnlargeTheViewport() {
         val frame=PageWindow(0,100,400,900,0,20,550)
         check(frame.bounds()?.heightPermille==490)
