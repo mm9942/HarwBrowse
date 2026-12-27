@@ -6,6 +6,7 @@ import dev.harw.mobile.HarwLocalPageTranslation
 import dev.harw.mobile.HarwLocalDocumentTranslation
 import dev.harw.mobile.HarwLocalChat
 import dev.harw.mobile.HarwExternalDocumentTranslation
+import dev.harw.mobile.HarwExternalChat
 import dev.harw.mobile.AppProviderRole
 import dev.harwbrowse.translation.RenderIr
 import dev.harwbrowse.translation.Semantic
@@ -117,8 +118,13 @@ internal object HarwPageProvider {
         }catch(e:Throwable){owner.retireExternal(lease);native.close();throw e}
     }
 
-    suspend fun selectedChat(context:Context):HarwPageChoice? = HarwLocalChat.selected(context)?.let{HarwPageChoice(it.provider,it.model)}
-    suspend fun prepareChat(context:Context,prompt:String):HarwChatPermit? {
+    suspend fun selectedChat(context:Context):HarwPageChoice? {
+        val external=HarwExternalDocumentTranslation.selected(context,AppProviderRole.CHAT)
+        return if(external!=null)HarwPageChoice(external.provider,external.model,external.accountRef)
+        else HarwLocalChat.selected(context)?.let{HarwPageChoice(it.provider,it.model)}
+    }
+    suspend fun prepareChat(context:Context,prompt:String,choice:HarwPageChoice,owner:ChatGptProvider?):HarwChatPermit? {
+        if(choice.accountRef!=null)return prepareExternalChat(context,prompt,choice,owner)
         val native=HarwLocalChat.prepare(context,prompt)
         return try {
             object:HarwChatPermit {
@@ -128,6 +134,34 @@ internal object HarwPageProvider {
                 override fun close()=native.close()
             }
         }catch(e:Throwable){native.close();throw e}
+    }
+
+    private suspend fun prepareExternalChat(context:Context,prompt:String,choice:HarwPageChoice,
+                                           owner:ChatGptProvider?):HarwChatPermit? {
+        if(choice.provider!="chatgpt-plan"||choice.accountRef==null||owner==null)return null
+        val lease=owner.externalLease(choice.accountRef,choice.model)?:return null
+        val native=try{HarwExternalChat.prepare(context,
+            HarwExternalDocumentTranslation.Companion.Choice(choice.provider,choice.accountRef,choice.model),prompt)}
+            catch(e:Throwable){owner.retireExternal(lease);throw e}
+        return try{
+            val reviewed=native.review
+            check(reviewed.provider==choice.provider&&reviewed.account==choice.accountRef&&reviewed.model==choice.model&&
+                reviewed.inputBytes.toInt()==prompt.encodeToByteArray().size&&owner.externalLive(lease))
+            object:HarwChatPermit{
+                override val review=HarwChatReview(choice,"ChatGPT · Responses",reviewed.inputBytes.toInt())
+                override suspend fun execute(freshPrompt:String):String{
+                    check(freshPrompt==prompt&&owner.externalLive(lease))
+                    val request=native.takeConfirmed(freshPrompt)
+                    val answer=owner.externalResponse(lease,request.prompt,request.instruction,request.outputLimit.toInt()){
+                        native.isCurrent(freshPrompt)
+                    }
+                    check(owner.externalLive(lease))
+                    return native.finishConfirmed(freshPrompt,answer.text,answer.outputTokens.toULong())
+                }
+                override fun cancel(){owner.retireExternal(lease);native.cancel()}
+                override fun close(){owner.retireExternal(lease);native.close()}
+            }
+        }catch(e:Throwable){owner.retireExternal(lease);native.close();throw e}
     }
 
 }

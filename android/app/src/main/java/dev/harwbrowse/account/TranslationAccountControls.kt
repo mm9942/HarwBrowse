@@ -159,7 +159,7 @@ internal fun BrowserProviderSettings(account:TranslationAccount) {
     val models=state.catalog(SystemClock.elapsedRealtime()).map{it.slug}
     val external=if(ref!=null && state.eligible(SystemClock.elapsedRealtime()) && models.isNotEmpty())
         listOf(dev.harw.mobile.AppExternalProvider("chatgpt-plan",ref,"ChatGPT",models,
-            setOf(dev.harw.mobile.AppProviderRole.TRANSLATION))) else emptyList()
+            setOf(dev.harw.mobile.AppProviderRole.TRANSLATION,dev.harw.mobile.AppProviderRole.CHAT))) else emptyList()
     dev.harw.mobile.HarwAppProviderSettings(externalProviders=external) {
         Card(Modifier.fillMaxWidth(),shape=androidx.compose.foundation.shape.RoundedCornerShape(22.dp)) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){

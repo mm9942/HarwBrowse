@@ -309,7 +309,8 @@ internal suspend fun Session.sendShared(chat:Conversation,approval:ChatApproval,
         if(chat.pendingShared!==permit||!approval.matches(this,chat,text)||permit.review.choice!=sharedChatChoice)return
         check(result.isNotBlank())
         chat.pendingShared=null;chat.busy=false
-        chat.lines.addAll(listOf("Du · $text","Harw · $result"));chat.draft=""
+        val sender=if(permit.review.choice.accountRef!=null)"ChatGPT" else "Harw"
+        chat.lines.addAll(listOf("Du · $text","$sender · $result"));chat.draft=""
     } catch(e:CancellationException){throw e} catch(_:Exception){
         if(chat.pendingShared===permit)chat.directNotice="Keine bestätigte Antwort. Kein automatischer Neuversand."
     } finally {

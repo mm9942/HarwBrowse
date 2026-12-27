@@ -15,7 +15,8 @@ import androidx.compose.ui.unit.dp
 /** The existing origin-scoped privacy policy stays intact: no path,
  * query, login tokens, or page text become a history entry here. */
 @Composable
-internal fun SavedOriginList(origins:List<String>,history:Boolean,open:(String)->Unit,remove:(String)->Unit) {
+internal fun SavedOriginList(origins:List<String>,history:Boolean,open:(String)->Unit,
+                             historyDetails:Map<String,OriginVisit> = emptyMap(),remove:(String)->Unit) {
     var search by remember {mutableStateOf("")}
     val c=MaterialTheme.colorScheme
     val filtered=origins.filter {it.contains(search.trim(),ignoreCase=true)}
@@ -52,7 +53,11 @@ internal fun SavedOriginList(origins:List<String>,history:Boolean,open:(String)-
                     }
                     Column(Modifier.weight(1f)) {
                         Text(origin.substringAfter("://"),maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text(origin,style=MaterialTheme.typography.labelSmall,
+                        val visit=historyDetails[origin]
+                        Text(if(visit!=null&&visit.lastVisited>0L)
+                            java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)
+                                .format(java.util.Date(visit.lastVisited))+" · "+visit.count+" Aufrufe"
+                            else origin,style=MaterialTheme.typography.labelSmall,
                             color=c.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                 }

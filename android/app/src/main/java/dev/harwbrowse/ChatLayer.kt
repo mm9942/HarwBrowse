@@ -66,7 +66,7 @@ internal fun adjust(r: Rect, dx: Float, dy: Float, x: Int, y: Int,
 }
 
 @Composable
-internal fun ChatLayer(mode:ChatView, session:Session, scope:CoroutineScope, viewportWidth:Dp, viewportHeight:Dp, openTabs:()->Unit, hideBubble:Boolean=false, account:dev.harwbrowse.account.TranslationAccount?=null, change:(ChatView)->Unit) {
+internal fun ChatLayer(mode:ChatView, session:Session, scope:CoroutineScope, viewportWidth:Dp, viewportHeight:Dp, openTabs:()->Unit, hideBubble:Boolean=false, account:dev.harwbrowse.account.TranslationAccount?=null,provider:ChatGptProvider?=null, change:(ChatView)->Unit) {
     // Main supplies the actual dock and inset reservation. Do not stack floating surfaces.
     if(mode==ChatView.Web || (hideBubble && mode!=ChatView.Full)) return
     fun closeChat() {
@@ -74,7 +74,7 @@ internal fun ChatLayer(mode:ChatView, session:Session, scope:CoroutineScope, vie
         change(ChatView.Web)
     }
     if(mode==ChatView.Full) {
-        ChatTab(session,scope,{change(ChatView.Bubble)},openTabs,closeChat=::closeChat,account=account) {change(ChatView.Panel)}
+        ChatTab(session,scope,{change(ChatView.Bubble)},openTabs,closeChat=::closeChat,account=account,provider=provider) {change(ChatView.Panel)}
         return
     }
     var saved by session.frame
@@ -200,7 +200,7 @@ internal fun ChatLayer(mode:ChatView, session:Session, scope:CoroutineScope, vie
                 }
             }
             !fits -> ChatTab(session,scope,{ change(ChatView.Bubble) },openTabs,
-                closeChat=::closeChat,compactFallback=true,account=account) { change(ChatView.Full) }
+                closeChat=::closeChat,compactFallback=true,account=account,provider=provider) { change(ChatView.Full) }
             else -> Surface(Modifier.layout { measurable, limits ->
                 // Size and place using one frame, even if several moves arrive before remeasurement.
                 val frame = rect
@@ -262,7 +262,7 @@ internal fun ChatLayer(mode:ChatView, session:Session, scope:CoroutineScope, vie
                             ChatButton("maximize","Vollbild") {change(ChatView.Full)}
                             ChatButton("close","Chat schließen",::closeChat)
                         }
-                        ChatTab(session,scope,::closeChat,openTabs,chooseSize={choose(it)},account=account,panel=null)
+                        ChatTab(session,scope,::closeChat,openTabs,chooseSize={choose(it)},account=account,provider=provider,panel=null)
                     }
                     for (x in -1..1) for (y in -1..1) if (x!=0 || y!=0) {
                         val ax = when(x) { -1 -> Alignment.Start; 1 -> Alignment.End; else -> Alignment.CenterHorizontally }

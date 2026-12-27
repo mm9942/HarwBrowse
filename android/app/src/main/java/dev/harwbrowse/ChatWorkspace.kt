@@ -48,23 +48,33 @@ private fun ChatLayout(mini:Boolean,content:@Composable ColumnScope.(Boolean,Boo
 
 @Composable
 internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, openTabs:()->Unit, chooseSize:((PanelSize)->Unit)?=null,
-    closeChat:()->Unit=close,compactFallback:Boolean=false,account:dev.harwbrowse.account.TranslationAccount?=null,panel:(()->Unit)?) {
+    closeChat:()->Unit=close,compactFallback:Boolean=false,account:dev.harwbrowse.account.TranslationAccount?=null,provider:ChatGptProvider?=null,panel:(()->Unit)?) {
     val chat=session.current
     val c=MaterialTheme.colorScheme
     val mini=panel==null
     val empty=chat.lines.isEmpty() && session.pane.isEmpty()
     val exchange=chat.exchange
     val context=LocalContext.current.applicationContext
-    LaunchedEffect(session.pane,exchange) {
+    val accountStatuses=account?.owner?.accounts?.collectAsState()?.value
+    val currentAccount=accountStatuses?.get(dev.harwbrowse.account.TranslationProvider.ChatGPT)
+    LaunchedEffect(session.pane,exchange,currentAccount) {
         if(exchange==null && session.pane!="confirm") {
             val selected=try{HarwPageProvider.selectedChat(context)}catch(e:CancellationException){throw e}catch(_:Exception){null}
-            session.assignSharedChat(selected)
+            val available=selected?.takeIf{choice->
+                if(choice.accountRef==null)true else {
+                    val status=provider?.status()
+                    status!=null&&status.canTranslate&&status.accountRef==choice.accountRef&&status.models.any {it.slug==choice.model}&&
+                        currentAccount!=null&&currentAccount.accountRef==choice.accountRef&&
+                        currentAccount.eligible(android.os.SystemClock.elapsedRealtime())
+                }
+            }
+            session.assignSharedChat(available)
         }
     }
     val shared=session.sharedChatChoice
     val configured=exchange?.canSend ?: (shared!=null)
     val validText=exchange!=null || session.canSendShared(chat.draft)
-    val recipient=if(exchange==null) shared?.let{"${it.provider} · ${it.model}"}?:"Harw" else "Harw · "+exchange.name
+    val recipient=if(exchange==null) shared?.let{"${if(it.accountRef==null)it.provider else "ChatGPT"} · ${it.model}"}?:"Harw" else "Harw · "+exchange.name
     fun conversations() {session.pane=if(session.pane.isEmpty()) "list" else ""}
     fun send(approval:ChatApproval,native:HarwChatPermit?=null) {
         val prompt=approval.text
@@ -228,7 +238,7 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                 var error by remember(reviewed) {mutableStateOf(false)}
                 LaunchedEffect(reviewed) {
                     if(exchange==null && shared!=null && reviewed.matches(session,chat,reviewed.text)) {
-                        val native=try{HarwPageProvider.prepareChat(context,reviewed.text)}catch(e:CancellationException){throw e}catch(_:Exception){null}
+                        val native=try{HarwPageProvider.prepareChat(context,reviewed.text,shared,provider)}catch(e:CancellationException){throw e}catch(_:Exception){null}
                         if(native!=null&&native.review.choice==shared&&reviewed.matches(session,chat,reviewed.text))prepared=native
                         else{native?.close();error=true}
                     }

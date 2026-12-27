@@ -891,6 +891,17 @@ class MainActivity : ComponentActivity() {
         var finding by remember(tab,tab.slot) { mutableStateOf(false) }
         val scope=rememberCoroutineScope()
         var grouped by remember {mutableStateOf(prefs.getBoolean("grouped",true))}
+        val historyStore=remember {OriginHistoryPersistence(historyLog,
+            read={withContext(Dispatchers.IO){OriginHistoryCodec.vault.read(applicationContext)}},
+            legacy={withContext(Dispatchers.IO){Favorites.history.read(applicationContext)}},
+            save={rows->withContext(Dispatchers.IO){OriginHistoryCodec.vault.save(applicationContext,rows)}},
+            erase={withContext(Dispatchers.IO){Favorites.history.delete(applicationContext)&&OriginHistoryCodec.vault.delete(applicationContext)}})}
+        LaunchedEffect(historyStore){
+            historyStore.initialize()
+            snapshotFlow{historyLog.snapshot() to historyStore.clearRequest}.collect{(snapshot,request)->
+                historyStore.persist(snapshot,request)
+            }
+        }
         val favoriteStore=remember {PersistentFavorites(
             read={withContext(Dispatchers.IO){Favorites.saved.read(applicationContext)}},
             save={rows->withContext(Dispatchers.IO){Favorites.saved.save(applicationContext,rows)}})}
@@ -1191,9 +1202,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         if(confirmClear) AlertDialog(onDismissRequest={confirmClear=false},
-            title={Text("Verlauf der Sitzung löschen?")},
-            text={Text("${historyLog.entries.size} Adressen und Aufrufzahlen werden entfernt. Die Aufnahme endet. Die Geräteliste bleibt erhalten.")},
-            confirmButton={TextButton({historyLog.clear();ledger.clearHistory();tabs.forEach {it.visits=0L;it.selected=0L};selectionCounter=0;confirmClear=false}) {Text("Löschen")}},
+            title={Text("Gespeicherten Browser-Verlauf löschen?")},
+            text={Text("Die Adressen und Aufrufzahlen auf diesem Gerät werden gelöscht. Die Aufnahme endet. Favoriten und Chatverläufe bleiben erhalten.")},
+            confirmButton={TextButton({historyStore.requestClear();ledger.clearHistory();tabs.forEach {it.visits=0L;it.selected=0L};selectionCounter=0;confirmClear=false}) {Text("Löschen")}},
             dismissButton={TextButton({confirmClear=false}) {Text("Abbrechen")}})
         LaunchedEffect(tab.rendererFailed) {
             if(tab.rendererFailed) {dataOpen=false;settings=false;finding=false;dismiss()}
@@ -1352,7 +1363,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize().padding(bottom=reserve)) {
                             if(!tab.sheet) ChatLayer(mode,session,scope,viewportWidth,viewportHeight,
                                 openTabs={dock=Dock.Tabs},hideBubble=modal || finding || tab.sheet ||
-                                    (mode==ChatView.Bubble && dock==Dock.Hidden),account=account) {
+                                    (mode==ChatView.Bubble && dock==Dock.Hidden),account=account,provider=plan) {
                                 if(it==ChatView.Web) action("closeChat") else {mode=it;dismiss()}
                             }
                         }
@@ -1477,19 +1488,18 @@ class MainActivity : ComponentActivity() {
                                 })
                         }
                         "history" -> {
-                            PreferenceSwitch("Verlauf dieser Sitzung",historyLog.enabled) {historyLog.enabled=it}
-                            SavedOriginList(historyLog.entries.toList(),true,{visit(it,!home)}) {origin->
+                            if(historyStore.ready)PreferenceSwitch("Verlauf auf diesem Gerät speichern",historyLog.enabled) {historyLog.enabled=it}
+                            if(historyStore.notice.isNotBlank())Text(historyStore.notice,style=MaterialTheme.typography.bodySmall,
+                                color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Nur besuchte Domains, Aufrufzahl und letzter Besuch. Kein Seiteninhalt, keine Login-Daten und kein privater Verlauf.",
+                                style=MaterialTheme.typography.bodySmall)
+                            SavedOriginList(historyLog.entries.toList(),true,{visit(it,!home)},
+                                historyDetails=historyLog.snapshot().visits.associateBy{it.origin}) {origin->
                                 historyLog.entries.forget(origin)
                                 ledger.forgetOrigin(origin)
                                 tabs.filter {it.origin==origin}.forEach {it.visits=0L;it.selected=0L}
                             }
-                            MenuRow("close","Aufnahme stoppen und Sitzung leeren") {confirmClear=true}
-                            SavedStorageDisclosure {
-                                FavoriteControls(applicationContext,historyLog.entries,Favorites.history) {origin->
-                                    ledger.forgetOrigin(origin)
-                                    tabs.filter {it.origin==origin}.forEach {it.visits=0L;it.selected=0L}
-                                }
-                            }
+                            MenuRow("close","Aufnahme stoppen und Geräteverlauf löschen") {confirmClear=true}
                         }
                         "favorites" -> {
                             SavedOriginList(favorites.toList(),false,{visit(it,!home)}) {origin-> changeFavorite{favoriteStore.remove(origin)}}

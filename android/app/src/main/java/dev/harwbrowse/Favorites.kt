@@ -81,46 +81,62 @@ internal object Favorites {
     val saved=LocalVault("harw.normal.favorites.v1",::valid)
     val history=LocalVault("harw.normal.history.v1",::valid)
 }
-internal class OriginHistory {
-    var enabled by mutableStateOf(false)
-    private val counts = mutableStateMapOf<String, Int>()
-    val entries = Entries()
+/** Normal-profile, origin-only visit state. Private tabs receive a separate
+ * disabled instance. This class owns no storage or network. All mutations
+ * happen on the UI thread; a generation fences late initial reads. */
+internal class OriginHistory(private val clock:()->Long={System.currentTimeMillis()}) {
+    private var recording by mutableStateOf(false)
+    var enabled:Boolean
+        get()=recording
+        set(value){if(recording!=value){recording=value;revision++}}
+    private val counts=mutableStateMapOf<String,Int>()
+    private val times=mutableStateMapOf<String,Long>()
+    private var revision=0L
+    val entries=Entries()
 
-    // A user deletion supersedes an outstanding asynchronous device-list read.
-    inner class Entries : AbstractMutableList<String>() {
-        private val rows = mutableStateListOf<String>()
-        var generation = Any()
+    inner class Entries:AbstractMutableList<String>() {
+        private val rows=mutableStateListOf<String>()
+        var generation=Any()
             private set
-        override val size get() = rows.size
-        override fun get(index: Int) = rows[index]
-        override fun set(index: Int, element: String) = rows.set(index, element)
-        override fun add(index: Int, element: String) { rows.add(index, element) }
-        override fun removeAt(index: Int) = rows.removeAt(index)
-        override fun clear() {
-            generation = Any()
-            rows.clear()
-            counts.clear()
+        override val size get()=rows.size
+        override fun get(index:Int)=rows[index]
+        override fun set(index:Int,element:String):String=rows.set(index,element).also{revision++}
+        override fun add(index:Int,element:String){rows.add(index,element);revision++}
+        override fun removeAt(index:Int)=rows.removeAt(index).also{revision++}
+        override fun clear(){
+            generation=Any();rows.clear();counts.clear();times.clear();revision++
         }
-        fun forget(origin: String) {
-            generation = Any()
-            counts.remove(origin)
-            rows.remove(origin)
+        fun forget(origin:String){
+            generation=Any();counts.remove(origin);times.remove(origin);rows.remove(origin);revision++
         }
-        fun restore(token: Any?, origins: List<String>): Boolean {
-            if (token !== generation || !Favorites.valid(origins)) return false
-            for (origin in origins) if (origin !in rows && rows.size < 256) rows.add(origin)
+        fun restore(token:Any?,origins:List<String>):Boolean{
+            if(token!==generation||!Favorites.valid(origins))return false
+            for(origin in origins)if(origin !in rows&&rows.size<256){rows.add(origin);revision++}
             return true
+        }
+        internal fun hydrate(visits:List<OriginVisit>){
+            generation=Any();rows.clear();counts.clear();times.clear()
+            for(visit in visits){rows.add(visit.origin);counts[visit.origin]=visit.count;times[visit.origin]=visit.lastVisited}
+            revision++
         }
     }
 
-    fun clear() { enabled = false; entries.clear() }
+    fun loadToken():Long=revision
+    fun restoreSnapshot(token:Long,snapshot:OriginHistorySnapshot):Boolean {
+        if(token!=revision||!OriginHistoryCodec.valid(snapshot))return false
+        entries.hydrate(snapshot.visits)
+        enabled=snapshot.enabled
+        return true
+    }
+    fun snapshot()=OriginHistorySnapshot(enabled,entries.map {OriginVisit(it,counts[it]?:0,times[it]?:0L)})
+    fun clear(){enabled=false;entries.clear()}
     fun frequent()=entries.filter {(counts[it] ?: 0)>1}.sortedByDescending {counts[it] ?: 0}.take(4)
-    fun committed(origin:String) {
-        if (!enabled || !Favorites.valid(listOf(origin))) return
-        counts[origin]=((counts[origin] ?: 0)+1).coerceAtMost(1000000)
-        entries.remove(origin)
-        entries.add(0,origin)
-        if (entries.size>256) counts.remove(entries.removeAt(entries.lastIndex))
+    fun committed(origin:String){
+        if(!enabled||!Favorites.valid(listOf(origin)))return
+        counts[origin]=((counts[origin]?:0)+1).coerceAtMost(1000000)
+        times[origin]=clock().coerceAtLeast(1)
+        entries.remove(origin);entries.add(0,origin)
+        if(entries.size>256){val oldest=entries.removeAt(entries.lastIndex);counts.remove(oldest);times.remove(oldest)}
     }
 }
 
