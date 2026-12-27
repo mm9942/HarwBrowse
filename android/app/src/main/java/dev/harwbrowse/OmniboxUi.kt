@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,7 +41,11 @@ internal fun BrowserOmnibox(
     networkReady: Boolean,
     choose: (OmniChoice) -> Boolean,
     dismiss: () -> Unit,
-    dockHeight: (Int) -> Unit
+    dockHeight: (Int) -> Unit,
+    count: Int,
+    canOpen: Boolean,
+    hasSite: Boolean,
+    chromeAction: (String) -> Unit
 ) {
     val context = sources()
     val colors = MaterialTheme.colorScheme
@@ -176,6 +179,13 @@ internal fun BrowserOmnibox(
                             keyboard?.show()
                         }
                     }
+                    item {
+                        TextButton(onClick = { settings = true },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                                .semantics { contentDescription = "Suchmaschine und Vorschläge" }) {
+                            Text("Suchmaschine und Vorschläge")
+                        }
+                    }
                     if (eligible) item {
                         TextButton(onClick = { requested = true }, enabled = !requested,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
@@ -190,19 +200,20 @@ internal fun BrowserOmnibox(
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().onSizeChanged { dockHeight(it.height) }
-            .background(colors.surfaceContainerLow).padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(Modifier.fillMaxWidth().onSizeChanged { dockHeight(it.height) }) {
             if (error != null || (query.isNotBlank() && rows.isEmpty())) {
                 Text(error ?: "Adresse oder Suchtext prüfen",
                     Modifier.padding(start = 16.dp, bottom = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     color = colors.error, style = MaterialTheme.typography.labelMedium)
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(CircleShape)
-                .background(colors.surfaceContainer).border(1.dp, colors.primary, CircleShape)
-                .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon("close", "Adresse schließen") { finish(true) }
+            AddressDockFrame(count, canOpen, hasSite, menuActive = false, action = { route ->
+                if (!finished) {
+                    finish(false)
+                    chromeAction(route)
+                }
+            }) {
                 BasicTextField(value, { change(it, typed = true) },
-                    Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus)
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(focus)
                         .onFocusChanged { focused = it.isFocused }
                         .onPreviewKeyEvent { event ->
                             val key = event.key
@@ -229,20 +240,18 @@ internal fun BrowserOmnibox(
                                 }
                             }
                         }.semantics { contentDescription = "Vollständige Adresse" },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
                     singleLine = true, cursorBrush = SolidColor(colors.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go,
                         autoCorrectEnabled = false),
                     keyboardActions = KeyboardActions(onGo = { submit() }, onSearch = { submit() }, onDone = { submit() }),
                     decorationBox = { inner ->
-                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
                             if (value.text.isEmpty()) Text("Adresse oder Suche", color = colors.onSurfaceVariant,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                style = MaterialTheme.typography.bodyMedium,maxLines = 1, overflow = TextOverflow.Ellipsis)
                             inner()
                         }
                     })
-                ActionIcon("settings", "Suchmaschine und Vorschläge") { settings = true }
-                ActionIcon("forward", "Öffnen", query.isNotBlank() || highlighted != null, tint = colors.primary) { submit() }
             }
         }
     }

@@ -60,6 +60,21 @@ class VisiblePagePlanTest {
         }
     }
 
+    @Test fun unifiedMenuKeepsRoutesWithoutDuplicatingNavigation() {
+        val normal=browserMenuItems(false,true,true,false,false,ChatView.Web,false)
+        val routes=normal.map{it.third}
+        check(routes.first()=="reload")
+        check(routes.toSet().size==routes.size)
+        check(routes.containsAll(listOf("star","favorites","history","translate","memory","manage","settings","close","newPrivate")))
+        check(normal.first{it.third=="star"}.first=="starFilled")
+        check(routes.none{it in setOf("back","forward","more")})
+        val privateRoutes=browserMenuItems(false,false,false,false,false,ChatView.Web,true).map{it.third}
+        check("star" !in privateRoutes && "chat" !in privateRoutes && "closeChat" !in privateRoutes)
+        check("reload" in privateRoutes)
+        val home=browserMenuItems(true,false,false,false,false,ChatView.Web,false).map{it.third}
+        check(home.none{it in setOf("reload","translate","memory")})
+    }
+
     @Test fun panelAndRoundingNeverEnlargeTheViewport() {
         val frame=PageWindow(0,100,400,900,0,20,550)
         check(frame.bounds()?.heightPermille==490)
