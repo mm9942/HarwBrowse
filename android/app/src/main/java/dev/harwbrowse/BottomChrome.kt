@@ -164,7 +164,7 @@ internal fun MenuRow(icon:String,label:String,enabled:Boolean=true,action:()->Un
 
 @Composable
 internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,saved:Boolean,
-                                 canClose:Boolean,canDemo:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,back:Boolean,forward:Boolean,action:(String)->Unit) {
+                                 canClose:Boolean,canDemo:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,back:Boolean,forward:Boolean,canOpen:Boolean,privateMode:Boolean,action:(String)->Unit) {
     val colors=MaterialTheme.colorScheme
     val items=if(quick) buildList {
         if(!home) {
@@ -172,15 +172,15 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
             if(canSave) add(Triple("star",if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
         }
         if(!home) add(Triple("history","Lokales Glossar","memory"))
-        add(mode.chatMenuItem())
+        if(!privateMode)add(mode.chatMenuItem())
         if(!home) add(Triple("translate",if(fixture)"Lokale Beispielseite" else if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen",if(fixture)"fixture" else "translate"))
         add(Triple("more","Erweitertes Menü","more"))
     } else listOf(
         Triple("back","Zurück","back"),Triple("forward","Vor","forward"),
-        Triple("home","Startseite","home"),Triple("tabs","Tabs verwalten","manage"),
+        Triple("home","Startseite","home"),Triple("eye","Privates Profil öffnen","newPrivate"),Triple("tabs","Tabs verwalten","manage"),
         Triple("star","Favoriten","favorites"),Triple("history","Verlauf","history"),
         mode.chatMenuItem(),
-        Triple("settings","Einstellungen","settings"),Triple("close","Tab schließen","close"))
+        Triple("settings","Einstellungen","settings"),Triple("close","Tab schließen","close")).filterNot {privateMode && it.third in setOf("chat","closeChat")}
     Box(Modifier.align(Alignment.BottomCenter).widthIn(max=620.dp).fillMaxWidth().padding(start=10.dp,end=10.dp,top=10.dp,bottom=20.dp),
         contentAlignment=Alignment.BottomEnd) {
         if(quick) Column(Modifier.verticalScroll(rememberScrollState(),reverseScrolling=true),verticalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -207,7 +207,7 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
                     MenuRow("close","Seitenfreigaben widerrufen") {action("revoke")}
                 }
                 items.forEach { (icon,title,route) ->
-                    MenuRow(icon,title,when(route) {"close"->canClose;"back"->back;"forward"->forward;else->true}) {action(route)}
+                    MenuRow(icon,title,when(route) {"close"->canClose;"back"->back;"forward"->forward;"newPrivate"->canOpen && PrivateProfileLease.available();else->true}) {action(route)}
                 }
             }
         }

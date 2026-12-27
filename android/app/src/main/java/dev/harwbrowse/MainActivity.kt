@@ -38,7 +38,9 @@ import dev.harwbrowse.translation.PagePath
 import dev.harwbrowse.translation.Literal
 
 
-internal class Tab(private val context: Context, val demo: Boolean, private val networkReady: Boolean, val scripts:Boolean, private val historyLog:OriginHistory) : BrowserEnginePort {
+internal class Tab(private val context: Context, val demo: Boolean, private val networkReady: Boolean, val scripts:Boolean, private val historyLog:OriginHistory, private val privateProfile:PrivateProfileLease?=null) : BrowserEnginePort {
+    val isPrivate:Boolean get()=privateProfile!=null
+    val privateData:WebData? get()=privateProfile?.data
     val id = UUID.randomUUID().toString()
     var pinned by mutableStateOf(false)
     var category by mutableStateOf("")
@@ -103,7 +105,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         ready=true
     }
     private var committedUrl:String?=null
-    fun currentArticle(url:String):Boolean = !closed && !demo && !discarded && !busy &&
+    fun currentArticle(url:String):Boolean = !isPrivate && !closed && !demo && !discarded && !busy &&
         !failed && ready && networkReady && scripts && view.settings.javaScriptEnabled &&
         !view.settings.blockNetworkLoads && view.isShown && view.hasWindowFocus() &&
         view.certificate!=null && view.url==url && address==url && committedUrl==url &&
@@ -113,7 +115,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         val site=PrivacySite.parse(origin.removePrefix("https://"))?.takeIf{it.origin==origin} ?: return null
         return SitePrivacySnapshot(site,
             ready && !failed && committedUrl==address && view.url==address && view.certificate!=null,
-            runCatching {CookieManager.getInstance().acceptThirdPartyCookies(view)}.getOrNull(),
+            runCatching {(privateProfile?.cookies() ?: CookieManager.getInstance()).acceptThirdPartyCookies(view)}.getOrNull(),
             view.settings.javaScriptEnabled)
     }
     private var planSession:VisiblePagePlan?=null
@@ -171,7 +173,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     }
     private fun preparePage(raw:String) {
         retireStandby()
-        if(demo || !scripts || !networkReady || closed || discarded) return
+        if(isPrivate || demo || !scripts || !networkReady || closed || discarded) return
         val pin=directOrigin(raw) ?: return
         val target=if(raw==pin) "$pin/" else raw
         if(!ArticleApproval.eligibleUrl(target,pin)) return
@@ -318,7 +320,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         checkBroker(status)
         Toast.makeText(context,status.message,Toast.LENGTH_LONG).show()
     }
-    val view: CredentialWebView = CredentialWebView(context).apply {
+    val view: CredentialWebView = CredentialWebView(context,privateProfile).apply {
         settings.apply {
             if(!demo) configureReadingViewport()
             allowFileAccess = false
@@ -328,7 +330,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             javaScriptEnabled = scripts
             domStorageEnabled = !demo
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+        (privateProfile?.cookies() ?: CookieManager.getInstance()).setAcceptThirdPartyCookies(this, false)
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val target=r.url.toString()
@@ -609,7 +611,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         view.credentials.close()
         view.stopLoading()
         (view.parent as? android.view.ViewGroup)?.removeView(view)
-        view.destroy()
+        try {view.destroy()} finally {privateProfile?.retire()}
     }
 }
 
@@ -724,6 +726,7 @@ class MainActivity : ComponentActivity() {
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         androidFullscreen(window,getSharedPreferences("browser-options",MODE_PRIVATE).getBoolean(START_IMMERSIVE,true))
         networkReady = startup.start() == WorkerStartup.Status.INSTALLED
+        PrivateProfileLease.cleanupCold()
         tabs.add(Tab(this, false, networkReady,getSharedPreferences("browser-options",MODE_PRIVATE).getBoolean("scripts",true),historyLog))
         setContent {
             val scheme = darkColorScheme(
@@ -768,16 +771,29 @@ class MainActivity : ComponentActivity() {
             if (item===tab) tab=tabs.last()
             window.decorView.post { item.dispose() }
         }
-        fun open(demo: Boolean, disableScripts:Boolean=false) {
-            if (tabs.size>=8 || tab.busy) return
-            if (demo && (!BuildConfig.DEBUG || !scripts)) return
+        fun createBrowserTab(demo:Boolean,allowScripts:Boolean,privateMode:Boolean):Tab? {
+            val lease=if(privateMode) PrivateProfileLease.create() ?: return null else null
+            return try {
+                Tab(this,demo,networkReady,allowScripts,if(privateMode)OriginHistory() else historyLog,lease)
+            } catch (_:RuntimeException) {
+                lease?.retire()
+                null
+            }
+        }
+        fun open(demo:Boolean,disableScripts:Boolean=false,privateMode:Boolean=tab.isPrivate):Boolean {
+            if(tabs.size>=8 || tab.busy || demo && (!BuildConfig.DEBUG || !scripts || privateMode)) return false
+            val next=createBrowserTab(demo,scripts && !disableScripts,privateMode) ?: run {
+                Toast.makeText(this,"Getrenntes Profil konnte nicht eingerichtet werden.",Toast.LENGTH_LONG).show()
+                return false
+            }
             dispatch.invalidate()
             tab.suspendUi()
-            tab = Tab(this, demo, networkReady,scripts && !disableScripts,historyLog)
+            tab=next
             selectionCounter++
             tab.selected=selectionCounter
             tabs.add(tab)
-            if (demo) tab.reload()
+            if(demo)tab.reload()
+            return true
         }
         var mode by remember { mutableStateOf(ChatView.Web) }
         var chatOpen by remember {mutableStateOf(false)}
@@ -814,14 +830,15 @@ class MainActivity : ComponentActivity() {
         var siteVisit by remember {mutableStateOf<Pair<Tab,EngineSlot>?>(null)}
         val home=!tab.demo && tab.address.isEmpty()
         val rows=tabs.mapIndexed { i,item ->
-            TabRow(item.id,item.origin,item.title,i,item.selected,item.visits,item.pinned,item.category,item.topic,item.workLabel)
+            TabRow(item.id,item.origin,if(item.isPrivate)"Privat · "+item.title.ifBlank{"Tab ${i+1}"} else item.title,i,item.selected,item.visits,item.pinned,item.category,item.topic,item.workLabel,item.isPrivate)
         }
+        val normalRows=rows.filterNot{it.privateScope}
         val record=historyLog.enabled
         val selectedTab=tab.id
         SideEffect {
             ledger.recordSelections(record)
-            for(key in engines.keys.toList()) if(rows.none {it.id==key}) engines.remove(key)?.let {ledger.close(it)}
-            rows.forEach { row ->
+            for(key in engines.keys.toList()) if(normalRows.none {it.id==key}) engines.remove(key)?.let {ledger.close(it)}
+            normalRows.forEach { row ->
                 val layout=DormantTab(row.origin,row.pinned,row.category,row.topic,row.workLabel)
                 val id=engines.getOrPut(row.id) { ledger.open(layout,select=false) }
                 ledger.update(id,layout)
@@ -832,7 +849,7 @@ class MainActivity : ComponentActivity() {
         }
         var frequentVisible by remember {mutableStateOf(prefs.getBoolean("frequent",true))}
         val tabById=tabs.associateBy {it.id}
-        val groups=homeGroups(rows,tab.id,manualOrder,record && frequentVisible).map { (label, members) ->
+        val groups=homeGroups(normalRows,tab.id,manualOrder,record && frequentVisible).map { (label, members) ->
             label to members.mapNotNull {tabById[it.id]}
         }
         val frequent=if(historyLog.enabled && frequentVisible) historyLog.frequent() else emptyList()
@@ -863,8 +880,7 @@ class MainActivity : ComponentActivity() {
                 value,networkReady,tab.busy,newTab || tab.demo,tabs.size) { url, fresh ->
                 if (!fresh) tab.tryNavigate(url)
                 else {
-                    val next = try { Tab(this,false,networkReady,scripts,historyLog) }
-                        catch (_: RuntimeException) { return@submit false }
+                    val next = createBrowserTab(false,scripts,tab.isPrivate) ?: return@submit false
                     if (!next.tryNavigate(url)) { next.dispose(); false }
                     else {
                         tab.suspendUi()
@@ -929,7 +945,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun adopt(restored:TabLedger,saving:Boolean):Boolean {
-            val approved=if(saving) tabGroups(rows,false,false,"",sort,manualOrder).map {it.second.single()}
+            val approved=if(saving) tabGroups(normalRows,false,false,"",sort,manualOrder).map {it.second.single()}
                 .filter {it.origin.length<=512 && it.origin==directOrigin(it.origin)}.sortedByDescending {it.pinned}
                 .map {engines[it.id] ?: return false} else null
             val by=when(grouping) {
@@ -991,12 +1007,21 @@ class MainActivity : ComponentActivity() {
                     if(tabs.size<8 && !tab.busy) {open(false);if(chat)mode=ChatView.Bubble;dock=Dock.Expanded}
                     else {filter=""; show("manage")}
                 }
+                "newPrivate" -> {
+                    if(open(false,privateMode=true)) {
+                        page=""
+                        stack.clear()
+                        mode=ChatView.Web
+                        dock=Dock.Expanded
+                    }
+                }
                 "tabs" -> dock=if(dock==Dock.Tabs) Dock.Expanded else Dock.Tabs
                 "quick" -> dock=if(dock==Dock.Quick || dock==Dock.More) Dock.Expanded else Dock.Quick
                 "find" -> {stack.clear();page="";dismiss();finding=true}
                 "translate","paragraph" -> {
                     dismiss()
-                    if(home || chat || tab.demo) Toast.makeText(this,"Öffne zuerst eine Website.",Toast.LENGTH_SHORT).show()
+                    if(tab.isPrivate) Toast.makeText(this,"KI-Zugriff ist im privaten Profil deaktiviert.",Toast.LENGTH_SHORT).show()
+                    else if(home || chat || tab.demo) Toast.makeText(this,"Öffne zuerst eine Website.",Toast.LENGTH_SHORT).show()
                     else if(!tab.ready || directOrigin(tab.address)!=tab.origin)
                         Toast.makeText(this,"Die Seite ist noch nicht bereit.",Toast.LENGTH_SHORT).show()
                     else {
@@ -1010,12 +1035,15 @@ class MainActivity : ComponentActivity() {
                 "more" -> dock=Dock.More
                 "manage" -> {filter="";show("manage")}
                 "closeChat" -> {session.invalidateDirect();chatOpen=false;mode=ChatView.Web;session.pane="";dock=if(home)Dock.Expanded else Dock.Idle}
-                "chat" -> {chatOpen=true;mode=ChatView.Full;page="";stack.clear();dock=Dock.Idle}
+                "chat" -> {
+                    if(tab.isPrivate) Toast.makeText(this,"Der Chat gehört zum normalen Profil. Wechsle zuerst in einen normalen Tab.",Toast.LENGTH_SHORT).show()
+                    else {chatOpen=true;mode=ChatView.Full;page="";stack.clear();dock=Dock.Idle}
+                }
                 "reload" -> {if(!tab.busy)tab.reload();dismiss()}
                 "close" -> {closeTab(tab);dock=Dock.Expanded}
                 "star" -> {
                     val url=tab.origin
-                    if(directOrigin(url)==url && !favorites.remove(url) && favorites.size<256) favorites.add(url)
+                    if(!tab.isPrivate && directOrigin(url)==url && !favorites.remove(url) && favorites.size<256) favorites.add(url)
                     dismiss()
                 }
                 else -> show(name)
@@ -1038,7 +1066,10 @@ class MainActivity : ComponentActivity() {
             text={Text("${historyLog.entries.size} Adressen und Aufrufzahlen werden entfernt. Die Aufnahme endet. Die Geräteliste bleibt erhalten.")},
             confirmButton={TextButton({historyLog.clear();ledger.clearHistory();tabs.forEach {it.visits=0L;it.selected=0L};selectionCounter=0;confirmClear=false}) {Text("Löschen")}},
             dismissButton={TextButton({confirmClear=false}) {Text("Abbrechen")}})
-        if(dataOpen) WebDataDialog(webData) {dataOpen=false}
+        if(dataOpen) {
+            val scopedData=tab.privateData ?: webData
+            key(scopedData) {WebDataDialog(scopedData){dataOpen=false}}
+        }
         DisposableEffect(session) {
             ownerPageVisible = { candidate ->
                 tab === candidate && mode != ChatView.Full && page.isEmpty() &&
@@ -1087,7 +1118,7 @@ class MainActivity : ComponentActivity() {
                 } },::leavePage)
                 "manage" -> TabOverview(tabs,rows,tab,manualOrder,sort,filter,{restoredOrder=emptyList();manualOrder=it},{restoredOrder=emptyList();sort=it},::activate,::closeTab,
                     { item ->
-                        if(item in tabs && !item.busy && sleeping.size<32 && directOrigin(item.origin)==item.origin) {
+                        if(item in tabs && !item.isPrivate && !item.busy && sleeping.size<32 && directOrigin(item.origin)==item.origin) {
                             val id=engines[item.id]
                             if(tabs.size==1) open(false)
                             if(id!=null && tabs.size>1 && ledger.sleep(id)) {
@@ -1122,7 +1153,8 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.fillMaxSize()) {
                         Box(Modifier.fillMaxWidth().weight(1f).padding(bottom=if(home && !chat)occupancy else 0.dp)) {
                             if(!chat) {
-                                if(home) BrowserHome(favorites,groups,frequent,{visit(it)},
+                                if(home && tab.isPrivate) PrivateStart()
+                                else if(home) BrowserHome(favorites,groups,frequent,{visit(it)},
                                     {filter=it;show("manage")},{action("manage")},{show("favorites")},
                                     recent=if(historyLog.enabled && frequentVisible) historyLog.entries.toList() else emptyList(),
                                     history={show("history")},settings={show("settings")},activate=::activate)
@@ -1192,8 +1224,9 @@ class MainActivity : ComponentActivity() {
                                     }) {dismiss()})
                                 if(dock==Dock.Tabs) QuickTabSwitcher(tabs,tab,rows,grouped,sleeping,chatOpen,chat,::activate,::closeTab,::restore,::action)
                                 if(dock==Dock.Quick || dock==Dock.More)
-                                    BrowserMenu(dock==Dock.Quick,home,directOrigin(tab.origin)==tab.origin,
-                                        tab.origin in favorites,tabs.size>1 && !tab.busy,scripts,tab.demo,tab.article?.hasConfirmedUndo==true,mode,tab.back,tab.forward,::action)
+                                    BrowserMenu(dock==Dock.Quick,home,!tab.isPrivate && directOrigin(tab.origin)==tab.origin,
+                                        tab.origin in favorites,tabs.size>1 && !tab.busy,scripts,tab.demo,tab.article?.hasConfirmedUndo==true,mode,tab.back,tab.forward,
+                                        networkReady && tabs.size<8 && !tab.busy,tab.isPrivate,::action)
                             }
                         }
                         if (!chat && !tab.sheet && dock == Dock.Address) key(tab.id, tab.slot) {
@@ -1203,16 +1236,16 @@ class MainActivity : ComponentActivity() {
                                 BrowserOmnibox(
                                     address = source.address,
                                     sources = {
-                                        // Only normal tabs are available on this baseline. Never map
-                                        // a future isolated profile into the normal session.
-                                        OmniSources(
-                                            OmniScope.Normal, tab.id,
-                                            tabs.filter { !it.demo && !it.discarded && it.ready &&
-                                                directOrigin(it.address) == it.origin }.map {
-                                                OmniTab(it.id, it.origin, it.title, it.selected, OmniScope.Normal, it.slot)
+                                        if(source.isPrivate) OmniSources(OmniScope.Private,source.id,emptyList(),
+                                            emptyList(),emptyList(),false)
+                                        else OmniSources(
+                                            OmniScope.Normal,tab.id,
+                                            tabs.filter {!it.isPrivate && !it.demo && !it.discarded && it.ready &&
+                                                directOrigin(it.address)==it.origin}.map {
+                                                OmniTab(it.id,it.origin,it.title,it.selected,OmniScope.Normal,it.slot)
                                             },
                                             favorites.toList(),
-                                            if (historyLog.enabled) historyLog.entries.toList() else emptyList(),
+                                            if(historyLog.enabled)historyLog.entries.toList() else emptyList(),
                                             historyLog.enabled
                                         )
                                     },
@@ -1227,7 +1260,7 @@ class MainActivity : ComponentActivity() {
                                             is OmniChoice.Search -> visit(choice.engine.search(choice.query))
                                             is OmniChoice.Switch -> {
                                                 val target = tabs.firstOrNull {
-                                                    it !== source && it.id == choice.id && it.origin == choice.origin &&
+                                                    !source.isPrivate && !it.isPrivate && it !== source && it.id == choice.id && it.origin == choice.origin &&
                                                         choice.surface === it.slot &&
                                                         it.ready && !it.demo && !it.discarded &&
                                                         directOrigin(it.address) == choice.origin
@@ -1267,8 +1300,8 @@ class MainActivity : ComponentActivity() {
                                 grouped=it;prefs.edit().putBoolean("grouped",it).apply()
                             }
                             MenuRow("tabs","Tabs verwalten") {action("manage")}
-                            LedgerControls(storage,TabLayout.snapshot(rows,sort,manualOrder),sleeping,::adopt)
-                            LayoutCopy(TabLayout.snapshot(rows,sort,manualOrder),32-sleeping.size) { saved ->
+                            LedgerControls(storage,TabLayout.snapshot(normalRows,sort,manualOrder),sleeping,::adopt)
+                            LayoutCopy(TabLayout.snapshot(normalRows,sort,manualOrder),32-sleeping.size) { saved ->
                                 if(saved.isNotEmpty() && saved.size<=32-sleeping.size) {
                                     saved.forEach {ledger.appendSleeping(it)}
                                     refreshSleeping()
@@ -1277,7 +1310,7 @@ class MainActivity : ComponentActivity() {
                             }
                             HorizontalDivider()
                             Text("Separate Kopie ohne Gruppen und Pins",style=MaterialTheme.typography.titleMedium)
-                            SavedTabs(SavedItems.origins(tabs.map {it.origin}),tabs.size<8 && networkReady) {visit(it,true)}
+                            SavedTabs(SavedItems.origins(tabs.filterNot{it.isPrivate}.map {it.origin}),tabs.size<8 && networkReady) {visit(it,true)}
                         }
                         "siteInfo" -> {
                             val selection=siteVisit
@@ -1285,16 +1318,17 @@ class MainActivity : ComponentActivity() {
                             val expected=selection?.second
                             val snapshot=if(current!=null && current===tab && expected!=null) current.sitePrivacy(expected) else null
                             if(snapshot==null || current==null || expected==null) Text("Website wurde gewechselt. Öffne die Informationen erneut.")
-                            else SitePrivacyPanel(snapshot,webData,
+                            else SitePrivacyPanel(snapshot,current.privateData ?: webData,
                                 current={tab===current && current.sitePrivacy(expected)?.sameAs(snapshot)==true && page=="siteInfo"},
                                 canOpen=tabs.size<8 && !tab.busy && networkReady,
                                 openWithoutScripts={
                                     if(tab===current && current.sitePrivacy(expected)?.sameAs(snapshot)==true && tabs.size<8 && !tab.busy) {
-                                        open(false,disableScripts=true)
-                                        page=""
-                                        stack.clear()
-                                        siteVisit=null
-                                        visit(snapshot.site.origin)
+                                        if(open(false,disableScripts=true)) {
+                                            page=""
+                                            stack.clear()
+                                            siteVisit=null
+                                            visit(snapshot.site.origin)
+                                        }
                                     }
                                 })
                         }
@@ -1315,7 +1349,7 @@ class MainActivity : ComponentActivity() {
                         }
                         "favorites" -> {
                             SavedOriginList(favorites.toList(),false,{visit(it,!home)}) {origin-> favorites.remove(origin)}
-                            if(directOrigin(tab.origin)==tab.origin && tab.origin !in favorites && favorites.size<256) {
+                            if(!tab.isPrivate && directOrigin(tab.origin)==tab.origin && tab.origin !in favorites && favorites.size<256) {
                                 MenuRow("star","Aktuelle Seite hinzufügen") {favorites.add(tab.origin)}
                             }
                             SavedStorageDisclosure {FavoriteControls(applicationContext,favorites)}
@@ -1344,7 +1378,9 @@ class MainActivity : ComponentActivity() {
                             Text("Seitenübersetzung · Nach deiner Freigabe gehen bis zu acht Anfragen an die OpenAI API. Dazu können bereits geladene Texte außerhalb des Bildschirms gehören. Die Website sieht die eingefügten Übersetzungen.")
                             Text("Chat und Textübersetzung · direkter API-Aufruf nach Freigabe. Keine Harw-Kopplung.")
                             Text("Weitere Schutzprofile sind bis zum Nachweis von Speichertrennung und Netzwerkweg gesperrt.")
-                            listOf(Capability.TOR,Capability.VPN,Capability.PRIVATE).forEach {BlockedFeature(it)}
+                            listOf(Capability.TOR,Capability.VPN).forEach {BlockedFeature(it)}
+                            MenuRow("eye","Privates Profil öffnen",PrivateProfileLease.available() && networkReady && tabs.size<8 && !tab.busy) {action("newPrivate")}
+                            if(!PrivateProfileLease.available())Text("Getrennter WebView-Speicher nicht verfügbar oder Bereinigung ausstehend.")
                         }
                         "memory" -> {
                             TermNotebook(applicationContext)
@@ -1364,19 +1400,22 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             MenuRow("plus","Leeren Tab ohne JavaScript öffnen",tabs.size<8 && !tab.busy && networkReady) {
-                                open(false,disableScripts=true)
-                                page=""
-                                stack.clear()
-                                if(chat) mode=ChatView.Bubble
-                                dock=Dock.Expanded
+                                if(open(false,disableScripts=true)) {
+                                    page=""
+                                    stack.clear()
+                                    if(chat) mode=ChatView.Bubble
+                                    dock=Dock.Expanded
+                                }
                             }
-                            Text("Dieser Tab verwendet keine Seitenskripte und keine Artikelübersetzung. Website-Daten bleiben mit anderen normalen Tabs geteilt.")
+                            Text("Der neue Tab verwendet keine Seitenskripte und keine Artikelübersetzung. Er bleibt im aktuellen Normal-/Privatmodus.")
                             PreferenceSwitch("JavaScript für neue Tabs",scripts) {
                                 scripts=it;options.edit().putBoolean("scripts",it).apply()
                             }
                             Text("Bestehende Tabs bleiben unverändert. Direkte Onion-Ziele gesperrt. Kein vollständiger DNS-Schutz.")
                             MenuRow("settings","Cookies und Website-Daten") {dataOpen=true}
-                            listOf(Capability.TOR,Capability.VPN,Capability.PRIVATE).forEach {BlockedFeature(it)}
+                            listOf(Capability.TOR,Capability.VPN).forEach {BlockedFeature(it)}
+                            MenuRow("eye","Privates Profil öffnen",PrivateProfileLease.available() && networkReady && tabs.size<8 && !tab.busy) {action("newPrivate")}
+                            if(!PrivateProfileLease.available())Text("Getrennter WebView-Speicher nicht verfügbar oder Bereinigung ausstehend.")
                         }
                         "sdk" -> {
                             Row(verticalAlignment=Alignment.CenterVertically,

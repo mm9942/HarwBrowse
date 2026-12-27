@@ -124,8 +124,14 @@ internal fun credentialOrigin(url: String?): String? {
 }
 
 /** Fresh per tab. OS form data never enters translation, model or memory APIs. */
-internal class CredentialWebView(context: Context) : WebView(context) {
+internal class CredentialWebView(context:Context,profile:PrivateProfileLease?=null) : WebView(context) {
     init {
+        try {profile?.attach(this)}
+        catch(e:RuntimeException) {
+            super.destroy()
+            profile?.retire()
+            throw e
+        }
         // Keep the default WebChromeClient denial policy and disable location
         // even if a prior WebView profile retained an origin decision.
         settings.setGeolocationEnabled(false)

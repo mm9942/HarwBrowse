@@ -12,26 +12,48 @@ import androidx.compose.ui.unit.dp
 
 // WebView data is profile-wide. Share operation state across Activity recreation,
 // without retaining any Activity, site name, cookie contents or WebView instance.
-internal class WebData {
-    private companion object {
-        val clearer = PrivacyDataClearer()
-        val pendingState = mutableStateOf<Erase?>(null)
-        val resultState = mutableStateOf("")
-        val presentState = mutableStateOf<Boolean?>(null)
+internal class WebData(private val scope:BrowserDataScope=NormalDataScope) {
+    private class State(scope:BrowserDataScope) {
+        val clearer=PrivacyDataClearer(start={request,done->clearWebData(request,done,scope)})
+        val pendingState=mutableStateOf<Erase?>(null)
+        val resultState=mutableStateOf("")
+        val presentState=mutableStateOf<Boolean?>(null)
+        var retired=false
+        var closeStarted=false
     }
-    private val cookies get()=CookieManager.getInstance()
+    private companion object {val normal=State(NormalDataScope)}
+    private val shared=if(scope===NormalDataScope)normal else State(scope)
+    private val cookies get()=scope.cookies()
+    val label get()=scope.label
     var permitted by mutableStateOf<Boolean?>(null)
         private set
     var requested by mutableStateOf<Boolean?>(null)
         private set
-    var present by presentState
+    var present by shared.presentState
         private set
     var supported by mutableStateOf(false)
         private set
-    var pending by pendingState
+    var pending by shared.pendingState
         private set
-    var result by resultState
+    var result by shared.resultState
         private set
+
+    // A closing private profile may have a native erase pending. Wait for
+    // its actual callback; never issue overlapping clears, and do not reopen
+    // a retired profile. Cold-start cleanup handles unconfirmed operations.
+    fun retire() {
+        if(scope===NormalDataScope)return
+        shared.retired=true
+        closeIfIdle()
+    }
+    private fun closeIfIdle() {
+        if(!shared.retired || shared.closeStarted || pending!=null)return
+        shared.closeStarted=true
+        pending=Erase.Sites
+        shared.clearer.erase(EraseRequest(Erase.Sites)){response->
+            if(response!=ClearResult.WAITING)pending=null
+        }
+    }
 
     fun refresh() {
         permitted=runCatching { cookies.acceptCookie() }.getOrNull()
@@ -39,7 +61,7 @@ internal class WebData {
         supported=runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA) }.getOrDefault(false)
     }
     fun setPolicy(value:Boolean) {
-        if(pending!=null) return
+        if(pending!=null || shared.retired) return
         requested=value
         val ok=runCatching { cookies.setAcceptCookie(value) }.isSuccess
         refresh()
@@ -48,7 +70,7 @@ internal class WebData {
     fun erase(kind: Erase) = erase(EraseRequest(kind))
 
     fun erase(request: EraseRequest) {
-        if (pending != null) return
+        if (pending != null || shared.retired) return
         refresh()
         val kind = request.kind
         if ((kind == Erase.Sites || kind == Erase.Domain) && !supported) {
@@ -57,7 +79,7 @@ internal class WebData {
         }
         pending = kind
         result = "Anfrage läuft …"
-        clearer.erase(request) report@{ outcome ->
+        shared.clearer.erase(request) report@{ outcome ->
             if (outcome == ClearResult.WAITING) {
                 result = "WebView hat die Löschung noch nicht bestätigt. Du kannst diesen Dialog schließen. " +
                     "Bis zur Rückmeldung bleiben weitere Änderungen gesperrt. Bleibt sie aus, prüfe den Status nach einem vollständigen App-Neustart."
@@ -77,6 +99,7 @@ internal class WebData {
                 kind == Erase.Cookies -> "Aktuell keine Cookies gemeldet"
                 else -> "WebView meldet Abschluss · keine Cookies gemeldet. Sonstige Daten nicht einzeln prüfbar."
             }
+            closeIfIdle()
         }
     }
 }
@@ -93,7 +116,7 @@ internal fun WebDataDialog(state:WebData,close:()->Unit) {
         // Show only the frozen target. Cancel returns to the same input and scroll offset.
         val cancel = { confirm = null }
         AlertDialog(onDismissRequest=cancel, title={ Text(request.kind.label+"?") },
-            text={ Text(request.confirmation(), Modifier.verticalScroll(rememberScrollState())) },
+            text={ Text((if(state.label=="Normales Profil")"" else state.label+". ")+request.confirmation(), Modifier.verticalScroll(rememberScrollState())) },
             confirmButton={ TextButton({
                 if (confirm === request && state.pending == null) {
                     confirm = null
@@ -109,7 +132,7 @@ internal fun WebDataDialog(state:WebData,close:()->Unit) {
     fun label(value:Boolean?)=when(value) { true->"an"; false->"aus"; null->"unbekannt" }
     AlertDialog(onDismissRequest=close,title={Text("WebView-Daten")},
         text={Column(Modifier.verticalScroll(scroll)) {
-            Text("Alle WebView-Tabs · normales Profil. Drittanbieter-Cookies bleiben je Tab gesperrt.")
+            Text("WebView-Daten · "+state.label+". Drittanbieter-Cookies bleiben je Tab gesperrt.")
             Text("Cookies zulassen · wirksam ${label(state.permitted)}")
             state.requested?.let { Text("Zuletzt angefordert · ${label(it)}") }
             Switch(state.permitted==true,state::setPolicy,enabled=state.permitted!=null && state.pending==null)
@@ -184,7 +207,7 @@ internal fun SitePrivacyPanel(
         confirm=EraseRequest(Erase.Domain,snapshot.site)
     }
     if(!state.supported) Text("Diese WebView unterstützt keine bestätigte Domain-Löschung.",style=MaterialTheme.typography.bodySmall)
-    Text("Betrifft die zugehörige Domain und deren Website-Daten, auch in anderen normalen Tabs.",style=MaterialTheme.typography.bodySmall)
+    Text("Betrifft die zugehörige Domain in "+state.label+", gegebenenfalls auch andere Tabs dieses Profils.",style=MaterialTheme.typography.bodySmall)
     Text("Website-Berechtigungen",style=MaterialTheme.typography.titleMedium)
     Text("Kamera, Mikrofon und Standort sind gesperrt.",color=c.onSurfaceVariant)
     MenuRow("settings","Standortentscheidung zurücksetzen",state.pending==null && current()) {

@@ -2,8 +2,6 @@ package dev.harwbrowse
 
 import android.os.Handler
 import android.os.Looper
-import android.webkit.CookieManager
-import android.webkit.WebStorage
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewFeature
 
@@ -29,14 +27,15 @@ internal class EraseRequest(val kind: Erase, val site: PrivacySite? = null) {
 
 internal enum class ClearResult { WAITING, COMPLETED, UNSUPPORTED, UNCONFIRMED }
 
-private fun clearWebData(request: EraseRequest, done: (Boolean) -> Unit) {
+internal fun clearWebData(request: EraseRequest, done: (Boolean) -> Unit, scope:BrowserDataScope) {
     when (request.kind) {
-        Erase.Cookies -> CookieManager.getInstance().removeAllCookies { done(true) }
-        Erase.Location -> SitePermissionGate().revokeLocation(requireNotNull(request.site), done)
+        Erase.Cookies -> scope.cookies().removeAllCookies { done(true) }
+        Erase.Location -> SitePermissionGate({origin->scope.location().clear(origin)},
+            {origin,reply->scope.location().getAllowed(origin){reply(it)}}).revokeLocation(requireNotNull(request.site), done)
         Erase.Sites, Erase.Domain -> {
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA))
                 throw UnsupportedOperationException()
-            val storage = WebStorage.getInstance()
+            val storage = scope.storage()
             val callback = Runnable { done(true) }
             if (request.kind == Erase.Domain) {
                 WebStorageCompat.deleteBrowsingDataForSite(storage, requireNotNull(request.site).host, callback)
@@ -52,7 +51,7 @@ internal class PrivacyDataClearer(
     private val schedule: (Runnable) -> Boolean = {
         Handler(Looper.getMainLooper()).postDelayed(it, 30_000L)
     },
-    private val start: (EraseRequest, (Boolean) -> Unit) -> Unit = ::clearWebData
+    private val start: (EraseRequest, (Boolean) -> Unit) -> Unit = {request,done->clearWebData(request,done,NormalDataScope)}
 ) {
     private var current: Any? = null
 

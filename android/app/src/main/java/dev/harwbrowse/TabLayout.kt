@@ -16,7 +16,7 @@ internal object TabLayout {
 
     fun snapshot(rows:List<TabRow>,sort:TabSort,manual:List<String>):List<DormantTab> =
         tabGroups(rows,false,false,"",sort,manual).map {it.second.single()}
-            .filter {it.origin.length<=512 && it.origin==directOrigin(it.origin)}
+            .filter {!it.privateScope && it.origin.length<=512 && it.origin==directOrigin(it.origin)}
             .sortedByDescending {it.pinned}
             .map {DormantTab(it.origin,it.pinned,it.category,it.topic,it.workLabel)}
 

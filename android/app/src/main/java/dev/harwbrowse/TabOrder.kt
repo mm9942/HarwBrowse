@@ -8,7 +8,7 @@ internal enum class TabSort(val label:String) {
 }
 internal data class TabRow(val id:String,val origin:String,val title:String,
     val created:Int,val selected:Long,val visits:Long,val pinned:Boolean,val category:String,
-    val topic:String="", val workLabel:String="")
+    val topic:String="", val workLabel:String="",val privateScope:Boolean=false)
 
 internal fun tabGroups(input:List<TabRow>,quick:Boolean,grouped:Boolean,query:String,
                        sort:TabSort,manual:List<String>):List<Pair<String,List<TabRow>>> {
@@ -32,7 +32,7 @@ internal fun tabGroups(input:List<TabRow>,quick:Boolean,grouped:Boolean,query:St
     if (!quick) return rows.map { "tab/"+it.id to listOf(it) }
     return rows.groupBy { row ->
         // A hostname is only a visual shortcut. Each card displays its own committed origin.
-        val host=if(grouped && directOrigin(row.origin)==row.origin) java.net.URI(row.origin).host else null
+        val host=if(grouped && !row.privateScope && directOrigin(row.origin)==row.origin) java.net.URI(row.origin).host else null
         if(host!=null) "host/$host" else "tab/"+row.id
     }.toList()
 }
@@ -59,12 +59,12 @@ internal fun overviewGroups(rows:List<TabRow>,grouping:OverviewGrouping):List<Pa
     // Fallback text is presentation only. A user can enter the same words as a real label.
     return rows.groupBy { row ->
         val value = label(row)
-        when (grouping) {
+        if(row.privateScope) "private/"+row.id else when (grouping) {
             OverviewGrouping.Flat, OverviewGrouping.Site -> value
             else -> normalizedLabel(value)
         }
     }.values.map { items ->
-        val heading = label(items.first()).ifEmpty {
+        val heading = if(items.first().privateScope)"Privat" else label(items.first()).ifEmpty {
             when (grouping) {
                 OverviewGrouping.Topic -> "Ohne Thema"
                 OverviewGrouping.Work -> "Ohne Werk"
@@ -97,7 +97,7 @@ internal fun <T:Any> awakenedOrder(order:List<T>, engines:Map<String,T>):List<St
 internal fun homeGroups(rows:List<TabRow>,current:String,manual:List<String>,
                         usage:Boolean):List<Pair<String,List<TabRow>>> {
     val ranks=manual.withIndex().associate { it.value to it.index }
-    val sorted=rows.filter {it.id!=current && it.origin==directOrigin(it.origin)}
+    val sorted=rows.filter {!it.privateScope && it.id!=current && it.origin==directOrigin(it.origin)}
         .sortedWith(compareBy<TabRow> {ranks[it.id] ?: Int.MAX_VALUE}
             .thenByDescending {it.pinned}
             .thenByDescending {if(usage) it.visits else 0L}

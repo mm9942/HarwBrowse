@@ -47,7 +47,7 @@ internal fun TabOverview(tabs:List<Tab>,rows:List<TabRow>,active:Tab,manual:List
             Text("${tabs.size} geladen · ${rest.size} ruhend",style=MaterialTheme.typography.titleLarge)
             Text("Ruhende Tabs geben ihre WebView frei. Nur die Startadresse und Gruppenzuordnung bleiben erhalten.",
                 color=c.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
-            val eligible=tabs.filter {it!==active && !it.pinned && !it.busy && directOrigin(it.origin)==it.origin}
+            val eligible=tabs.filter {it!==active && !it.isPrivate && !it.pinned && !it.busy && directOrigin(it.origin)==it.origin}
             if(eligible.isEmpty()) Text("Keine inaktiven Tabs zum Ruhen verfügbar.",color=c.onSurfaceVariant)
             eligible.forEach { item ->
                 MenuRow("minimize",item.title.ifBlank { item.origin },rest.size<32) {pending=item}
@@ -114,7 +114,7 @@ internal fun TabOverview(tabs:List<Tab>,rows:List<TabRow>,active:Tab,manual:List
                             ActionIcon("down","Runter",query.isBlank() && peers.last()!=item.id) {order(moveWithinTier(ids,peers,item.id,1))}
                         }
                         if(query.isNotBlank()) Text("Zum Verschieben die Suche löschen.",style=MaterialTheme.typography.bodySmall)
-                        MenuRow("minimize","Tab ruhen lassen",directOrigin(row.origin)==row.origin && !item.busy && rest.size<32) {pending=item}
+                        MenuRow("minimize","Tab ruhen lassen",!item.isPrivate && directOrigin(row.origin)==row.origin && !item.busy && rest.size<32) {pending=item}
                         Text("Gruppen und Themen sind lokal. Sie werden mit der Tab-Anordnung gespeichert.",
                             style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
                         OutlinedTextField(item.category,{item.category=it.take(40)},Modifier.fillMaxWidth(),
@@ -208,7 +208,7 @@ private fun OverviewCard(row:TabRow,item:Tab,current:Boolean,canClose:Boolean,mo
             Text(row.origin.removePrefix("https://"),Modifier.padding(top=6.dp),maxLines=1,
                 overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Text(listOf(if(current)"Aktiv" else "",if(item.pinned)"Pin" else "",
+                Text(listOf(if(current)"Aktiv" else "",if(item.isPrivate)"Privat" else "",if(item.pinned)"Pin" else "",
                     "${row.visits} Aufrufe").filter {it.isNotBlank()}.joinToString(" · "),
                     Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
                     style=MaterialTheme.typography.labelSmall,color=c.onSurfaceVariant)
