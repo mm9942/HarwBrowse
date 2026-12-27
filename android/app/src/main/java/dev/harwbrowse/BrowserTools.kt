@@ -18,6 +18,11 @@ internal fun androidFullscreen(window:android.view.Window,enabled:Boolean) {
     } else controller.show(bars)
 }
 
+// Immersion hides system bars, not physical display obstructions. Union
+// (maximum per edge) preserves safe areas without adding a fixed or double gap.
+internal fun browserContentInsets(safeDrawing:WindowInsets,displayCutout:WindowInsets):WindowInsets =
+    safeDrawing.union(displayCutout)
+
 // Native WebView text search. No script execution, network search or page export.
 @Composable internal fun PageFind(tab:Tab, close:()->Unit) {
     var query by remember { mutableStateOf("") }

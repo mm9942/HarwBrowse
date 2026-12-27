@@ -1113,9 +1113,7 @@ class MainActivity : ComponentActivity() {
                 !tab.busy -> {dispatch.invalidate();tab.previous()}
             }
         }
-        val screenInsets=if(immersive && page.isEmpty() && !chat)
-            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal+WindowInsetsSides.Bottom)
-            else WindowInsets.safeDrawing
+        val screenInsets=browserContentInsets(WindowInsets.safeDrawing,WindowInsets.displayCutout)
         Box(Modifier.fillMaxSize().windowInsetsPadding(screenInsets).imePadding()) {
             when(page) {
                 "settings" -> SettingsHome({ route -> when(route) {
