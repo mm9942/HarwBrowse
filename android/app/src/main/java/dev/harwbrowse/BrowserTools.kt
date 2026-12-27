@@ -75,8 +75,5 @@ internal class DirectDefaults {
     if(!defaults.linkChat) OutlinedTextField(defaults.own,{defaults.own=it.take(128)},
         singleLine=true,label={Text("Eigenes Übersetzungsmodell")})
     else Text(session.model.ifBlank {"Chat-Modell fehlt. Kein automatischer Ersatz."})
-    Target.entries.forEach { lang ->
-        FilterChip(defaults.target==lang,{defaults.target=lang},{Text(lang.name)})
-    }
     Text("Die Auswahl gilt für neue Anfragen. Schlüssel und Gesprächsinhalte werden nicht übernommen.")
 }

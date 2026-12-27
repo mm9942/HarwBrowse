@@ -32,7 +32,6 @@ import dev.harwbrowse.translation.TranslationJobState
 @Composable
 internal fun BoxScope.PageTranslationControls(
     origin:String,
-    sourceLanguage:String?,
     target:Target,
     providerLabel:String?,
     unavailable:String?,
@@ -126,38 +125,7 @@ internal fun BoxScope.PageTranslationControls(
                 }
                 if(running || stopDirect!=null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp,end=4.dp),
                     color=c.primary,trackColor=c.primaryContainer)
-                Row(Modifier.fillMaxWidth().padding(end=4.dp,top=8.dp,bottom=4.dp)
-                    .background(c.surfaceContainerLow,RoundedCornerShape(15.dp)).padding(horizontal=10.dp,vertical=4.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text(sourceLanguage?.takeIf {it.isNotBlank()} ?: "Seitensprache",Modifier.weight(1f),
-                        fontSize=14.sp,lineHeight=19.sp,maxLines=2,overflow=TextOverflow.Ellipsis,color=c.onSurfaceVariant)
-                    Glyph("forward",Modifier.size(16.dp))
-                    if(idle) {
-                        Box(Modifier.weight(1f)) {
-                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(12.dp))
-                                .clickable(role=UiRole.Button,onClickLabel="Zielsprache ändern") {expanded=!expanded},
-                                verticalAlignment=Alignment.CenterVertically) {
-                                Text(target.name,Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.Medium,
-                                    lineHeight=19.sp,color=c.primary,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                Glyph(if(expanded)"up" else "down",Modifier.size(16.dp))
-                            }
-                        }
-                    } else Text(target.name,Modifier.weight(1f).padding(vertical=8.dp),color=c.primary,
-                        fontSize=14.sp,lineHeight=19.sp)
-                }
-                if(expanded && idle) {
-                    // Same window as the page. A focused popup could invalidate a live grant.
-                    Column(Modifier.fillMaxWidth().selectableGroup()) {
-                        Target.entries.forEach { choice ->
-                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).selectable(choice==target,
-                                role=UiRole.RadioButton,onClick={expanded=false;if(choice!=target)chooseTarget(choice)}),
-                                verticalAlignment=Alignment.CenterVertically) {
-                                RadioButton(selected=choice==target,onClick=null)
-                                Text(choice.name,Modifier.padding(start=10.dp),fontSize=15.sp)
-                            }
-                        }
-                    }
-                }
+                TargetLanguagePicker(target,idle,expanded,{expanded=it},chooseTarget)
                 if(idle && directConsent!=null && unavailable.isNullOrBlank() && hasProvider)
                     Text(directConsent,Modifier.padding(top=8.dp,end=6.dp),fontSize=13.sp,lineHeight=18.sp)
                 if(status!=null) {

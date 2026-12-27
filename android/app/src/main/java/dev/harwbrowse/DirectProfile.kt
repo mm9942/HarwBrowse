@@ -13,7 +13,7 @@ internal data class DirectProfile(val target:Target, val linked:Boolean, val own
     fun encode():List<String> {
         require(if(linked) own.isEmpty() else ArticleApproval.validModel(own) &&
             !own.startsWith("sk-",ignoreCase=true))
-        return listOf("v1","openai.responses",target.name,if(linked) "chat-id" else "own",own)
+        return listOf("v1","openai.responses",target.profileToken,if(linked) "chat-id" else "own",own)
     }
     fun applyTo(d:DirectDefaults) {
         encode()
@@ -25,7 +25,7 @@ internal data class DirectProfile(val target:Target, val linked:Boolean, val own
         fun from(d:DirectDefaults)=DirectProfile(d.target,d.linkChat,if(d.linkChat) "" else d.own)
         fun decode(lines:List<String>):DirectProfile {
             require(lines.size==5)
-            return DirectProfile(Target.valueOf(lines[2]),lines[3]=="chat-id",lines[4])
+            return DirectProfile(requireNotNull(Target.fromProfileToken(lines[2])),lines[3]=="chat-id",lines[4])
                 .also {require(it.encode()==lines)}
         }
     }

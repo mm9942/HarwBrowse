@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-internal enum class Target { Deutsch, English }
 // Session-local to a single entry point. No Bundle, shared preference or chat fallback.
 internal class ManualTranslation {
     private var revision by mutableStateOf(0L)
@@ -84,12 +83,7 @@ internal fun TranslationScreen(t:ManualTranslation,scope:CoroutineScope,external
             Text(if(external)"Nur für dieses Fenster." else "Nur für diese Sitzung. Der Chat verwendet einen eigenen Schlüssel.")
             OutlinedTextField(t.model,t::enterModel,Modifier.fillMaxWidth(),singleLine=true,
                 enabled=!t.busy,label={Text("Übersetzungsmodell · ID")})
-            Column {
-                Target.entries.forEach { language ->
-                    FilterChip(t.target==language,{t.choose(language)},
-                        { Text(language.name) },enabled=!t.busy)
-                }
-            }
+            TargetLanguagePicker(t.target,!t.busy,t::choose)
             OutlinedTextField(t.source,t::enterSource,Modifier.fillMaxWidth(),
                 minLines=3,maxLines=8,enabled=!t.busy,label={Text("Eigener Text · bis 4000 Zeichen")})
             Text("Vorschau · ${t.source.length} Zeichen → ${t.target.name} · Modell ${t.model} · max. 2048 Ausgabetoken")

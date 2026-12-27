@@ -1463,9 +1463,7 @@ class MainActivity : ComponentActivity() {
                             if(defaults.useHarwProvider) {
                                 Text("Verwendet das oben zugeordnete Übersetzungsmodell. Kein zweiter Login notwendig.",style=MaterialTheme.typography.bodyMedium)
                             } else TranslationAccountSettings(account)
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                Target.entries.forEach {lang -> FilterChip(defaults.target==lang,{defaults.target=lang},{Text(lang.name)})}
-                            }
+                            TargetLanguagePicker(defaults.target) {defaults.target=it}
                             if(!defaults.useHarwProvider && account.provider==TranslationProvider.OpenAiApi) {
                                 DirectPreferences(defaults,session)
                                 DirectProfileActions(applicationContext,defaults)

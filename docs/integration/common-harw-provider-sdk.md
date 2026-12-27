@@ -5,7 +5,7 @@ maintaining another model catalogue. The SDK hands off the actual Harwness
 provider files, encrypted Android Keystore slots, model discovery and
 role-specific assignments to the Rust/UniFFI implementation.
 
-- Native Rust source: Harwness PR #242, `473d8d9c49ed3555b4ff3cf51d31198d64522d29`.
+- Native Rust source: Harwness PR #242, `a054392b9d76f2d5ad68950c41d0febf45bf1e0c` (explicit automatic source-language inference; exact target script and locale).
 - Shared Kotlin settings, Keystore and local translation consumer:
   `15576e642500e6c699301278b0ab77ab9b119d54` in the same PR. The revised shared
   settings presentation is pinned at `87280c0549f03a5c3072151e51aed1f059620640`. Export stripping:
@@ -43,7 +43,25 @@ the already captured text slots. Remote host/default/UIA and OAuth routes do
 not silently fall back to this local route. Existing protected-domain,
 private-profile, URL, WebView and public-content gates remain in force.
 
+## Target language
+
+Choose only the desired output language. The searchable catalogue includes ISO
+linguistic codes, platform-supported languages and explicit script/region
+variants including `zh-Hans`, `zh-Hant`, and `pt-BR`. A choice is bound to the
+exact BCP-47 tag in the request, consent, translation-memory scope, and native
+review. The source is `und`: infer the language of each literal in the already
+reviewed translation request, not in a separate detection request. Existing
+German/English saved preferences remain readable. Changing a target revokes
+prior review; the model cannot choose the destination or mutate markup.
+
+The catalogue is not a claim that every provider/model can translate every
+listed language with equal quality. The existing text-only WebView write
+does not change global page direction or language. RTL presentation and
+accessibility on a physical device remain separate verification tasks.
+
 ## Evidence and limits
+
+- Beta 12 targeted Browser suite: 57 tests passed including the mixed-script reducer fixture (Chinese Simplified/Traditional and Arabic with an embedded Latin name and number, target-switch rejection, exact ordered apply/undo); the full unit suite timed out, so full-suite success is not claimed. Native host red (missing automatic detection instruction) and green (real TCP synthetic Japanese/French literals, `und` → `es`, exact JSON and single-use review) verified. The clean ARM64 common SDK export at `a054392b9d76f2d5ad68950c41d0febf45bf1e0c` passed its manifest check. Native SHA-256 `6b91bd09d3e0461025bdea6dc6fe14d1aaf592f7e8f0edb41907aa7d496d8451`; UniFFI binding unchanged, ELF alignment 16 KiB.
 
 - Beta 11 provider editor and page route design compiled against the same native
   ABI; 26 focused browser unit tests passed (ArticleApprovalTest 19,

@@ -35,7 +35,7 @@ val sharedSdk = providers.gradleProperty("harwCommonAppSdk").orNull?.let(::file)
 if (sharedSdk != null) {
     check(inputs == null) { "Use one Harwness Android SDK, not two overlapping native ABIs" }
     val expected = mapOf(
-        "jni/arm64-v8a/libharw_mobile_ffi.so" to "0751a1fd2816a02182f506716f2ab8543a53ba7d84f0f1fc5a4ee425c8d44a53",
+        "jni/arm64-v8a/libharw_mobile_ffi.so" to "6b91bd09d3e0461025bdea6dc6fe14d1aaf592f7e8f0edb41907aa7d496d8451",
         "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "f2ec7b74b989b53e29f27093546b7f47bab19cdc7dabc06a638c5a36d627792f",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
         "source/dev/harw/mobile/AppProviderSettings.kt" to "a79e9e8a61ca74944384238d7f2886b662056f67ef107534f6cde60dcd5a6fb5",
@@ -113,8 +113,8 @@ android {
         buildConfigField("String", "HARW_OWNER_CERT_SHA256", "\"$harwOwnerCertSha256\"")
         minSdk = 28
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.1-beta.11"
+        versionCode = 22
+        versionName = "0.1-beta.12"
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {

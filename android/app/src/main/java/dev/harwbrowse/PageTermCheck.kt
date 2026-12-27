@@ -29,7 +29,7 @@ internal class PageTermCheck private constructor(
             grant.route.target!=target || grant.route.destination.route!="https://api.openai.com/v1/responses" ||
             grant.memory.through!=null || grant.memory.binding.scope!=
                 ScopeStore.Scope("normal",ScopeStore.Kind.Site,grant.origin) ||
-            grant.memory.binding.target!=(if(target==Target.Deutsch) "de" else "en")) {
+            grant.memory.binding.target!=target.code) {
             clear()
             return false
         }

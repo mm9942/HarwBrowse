@@ -12,6 +12,7 @@ internal object HarwPageProvider {
     suspend fun prepare(context:Context,source:String,target:String,values:List<String>):HarwPagePermit? {
         val native=HarwLocalTranslation.prepare(context,source,target,values)
         return try {
+            check(native.review.sourceLocale==source && native.review.targetLocale==target)
             object:HarwPagePermit {
                 override val review=HarwPageReview(HarwPageChoice(native.review.provider,native.review.model),
                     native.review.endpoint,native.review.valuesCount.toInt(),native.review.maxOutputTokens.toInt())

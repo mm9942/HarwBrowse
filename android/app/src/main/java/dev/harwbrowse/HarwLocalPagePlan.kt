@@ -51,7 +51,7 @@ internal class HarwLocalPagePlan private constructor(
             fun nonce()=UUID.randomUUID().toString()
             val route=TranslationRoute(Destination(nonce(),HARW_LOCAL_ROUTE,choice.model,nonce()),target,Usage(1,4096,0))
             val memory=ScopeStore.Key(ScopeStore.Binding(ScopeStore.Scope("normal",ScopeStore.Kind.Site,tab.origin),
-                "und",if(target==Target.Deutsch) "de" else "en"))
+                "und",target.code))
             val grant=WorldGrant(nonce(),tab.address,tab.origin,tab.slot,nonce(),tab.slot.revision,memory,route,
                 publicArticle=true,scriptsAllowed=tab.scripts,privacyAllows=tab.currentArticle(tab.address),
                 captureAllowed=true,shareWithPage=true,restoreAllowed=true)
@@ -91,7 +91,7 @@ internal class HarwLocalPagePlan private constructor(
         val shown=checkNotNull(bridge.review())
         check(shown.route==grant.route && shown.count==1 && shown.index==0)
         val pending=checkNotNull(HarwPageProvider.prepare(tab.view.context.applicationContext,"und",
-            if(grant.route.target==Target.Deutsch) "de" else "en",shown.rows.map {it.text}))
+            grant.route.target.code,shown.rows.map {it.text}))
         try {
             check(current()==grant && tab.article===bridge && pending.review.choice==choice &&
                 pending.review.count==shown.rows.size && pending.review.outputLimit==4096)

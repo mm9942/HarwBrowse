@@ -81,7 +81,7 @@ internal class VisiblePagePlan private constructor(
             val route=provider.previewRoute(choice.model,target,Usage(1,2048,0)) ?: return null
             if(route.destination.route!=PLAN_ROUTE || route.destination.model!=choice.model) return null
             val memory=ScopeStore.Key(ScopeStore.Binding(ScopeStore.Scope("normal",ScopeStore.Kind.Site,tab.origin),
-                "und",if(target==Target.Deutsch) "de" else "en"))
+                "und",target.code))
             val grant=WorldGrant(UUID.randomUUID().toString(),tab.address,tab.origin,tab.slot,
                 UUID.randomUUID().toString(),tab.slot.revision,memory,route,publicArticle=true,
                 scriptsAllowed=tab.scripts,privacyAllows=tab.currentArticle(tab.address),

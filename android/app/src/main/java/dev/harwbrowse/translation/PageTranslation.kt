@@ -98,16 +98,13 @@ internal class PageTranslation(document: Document, private val route: Translatio
         require(saved.schema == 1 && saved.origin.isNotBlank())
         require(plan.slots.size == originals.size && originals.size in 1..128)
         val d = route.destination
-        require(saved.memory.binding.target == when (route.target) {
-            Target.Deutsch -> "de"
-            Target.English -> "en"
-        })
+        require(saved.memory.binding.target == route.target.code)
         require(listOf(d.account, d.route, d.model, d.stamp).none { it.isBlank() })
         require(d.stamp == plan.resolutionStamp && route.limit.requests == 1 && route.limit.tokens > 0)
         val fields = mutableListOf("page/1", saved.origin, plan.surface.surfaceRef,
             plan.surface.epoch.toString(), plan.surface.revision.toString(), plan.frame,
             plan.lease, plan.group, plan.generation.toString(), plan.attempt, plan.permit,
-            d.account, d.route, d.model, d.stamp, route.target.name, route.limit.tokens.toString(),
+            d.account, d.route, d.model, d.stamp, route.target.code, route.limit.tokens.toString(),
             route.limit.micros.toString(), plan.dependencies.size.toString())
         with(saved.memory.binding) {
             fields.addAll(listOf(scope.profile, scope.kind.name, scope.id, scope.work.orEmpty(), source, target))

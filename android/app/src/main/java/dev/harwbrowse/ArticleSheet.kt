@@ -287,7 +287,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         })
         else -> null
     }
-    PageTranslationControls(origin,null,visit?.grant?.route?.target ?: tab.planTarget ?: tab.permission?.initial?.route?.target ?: target,
+    PageTranslationControls(origin,visit?.grant?.route?.target ?: tab.planTarget ?: tab.permission?.initial?.route?.target ?: target,
         displayedProvider,unavailable,null,applied,
         chooseTarget={target=it;defaults.target=it},chooseProvider=settings,review=::approvePage,dismiss=::hide,
         idleNotice=if(bridge==null && !inProgress) status.takeIf {it.isNotBlank()} else null,

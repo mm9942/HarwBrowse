@@ -258,4 +258,48 @@ class PageTranslationTest {
             check(session.apply(live) == null && session.retry(live) == null)
         }
     }
+
+    @Test fun exactMultilingualTargetAndUndoWithoutStructureChanges() {
+        val input = listOf("地図を開く", "Open notes", "ABC-42")
+        val base = fixture(input)
+        fun target(code: String): Live {
+            val selected = checkNotNull(Target.fromCode(code))
+            val binding = base.document.memory.binding.copy(source = "und", target = code)
+            return base.copy(document = base.document.copy(memory = ScopeStore.Key(binding)),
+                route = base.route.copy(target = selected))
+        }
+        val outcomes = mapOf(
+            "zh-Hans" to listOf("打开地图", "打开笔记", "ABC-42"),
+            "zh-Hant" to listOf("開啟地圖", "開啟筆記", "ABC-42"),
+            "ar" to listOf("افتح الخريطة", "افتح ملاحظات Mia 42", "ABC-42")
+        )
+        val digests = mutableSetOf<String>()
+        for ((code, output) in outcomes) {
+            val live = target(code)
+            val session = PageTranslation(live.document, live.route)
+            val request = start(session, live)
+            check(request.route.target.code == code && request.rows.map { it.text } == input)
+            check(digests.add(request.digest))
+            check(session.receive(live, answer(request, request.rows.zip(output).map { (row, value) ->
+                Literal(row.id, value)
+            })) == Phase.Ready)
+            val change = checkNotNull(session.apply(live))
+            check(change.expected == input && change.replacement == output)
+            check(change.admission.slots == live.document.admission.slots)
+            check(session.complete(change, true) == Phase.Applied)
+            val restore = checkNotNull(session.restore(live.document.admission.surface, true))
+            check(restore.expected == output && restore.replacement == input)
+            check(session.complete(restore, true) == Phase.Restored)
+        }
+        val simplified = target("zh-Hans")
+        val traditional = target("zh-Hant")
+        val pending = PageTranslation(simplified.document, simplified.route)
+        val reviewed = checkNotNull(pending.review(simplified))
+        check(pending.approve(traditional, reviewed) == null)
+        val inflight = PageTranslation(simplified.document, simplified.route)
+        val sent = start(inflight, simplified)
+        check(inflight.receive(traditional, answer(sent, sent.rows)) == Phase.Stale)
+        check(inflight.apply(traditional) == null)
+    }
+
 }
