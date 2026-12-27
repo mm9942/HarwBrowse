@@ -3,6 +3,11 @@
     <queries>
         <package android:name="dev.harw.mobile"/>
         <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.BROWSABLE"/>
+            <data android:scheme="https"/>
+        </intent>
     </queries>
     <application android:icon="@mipmap/harw_browser" android:roundIcon="@mipmap/harw_browser" android:label="HarwBrowse" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">

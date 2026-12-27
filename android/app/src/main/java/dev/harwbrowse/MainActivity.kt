@@ -780,9 +780,9 @@ class MainActivity : ComponentActivity() {
         val webData=remember { WebData() }
         val session=chatSession
         val defaults=remember {DirectDefaults()}
-        // No deployment approval for private-app sign-in. Never create a local
-        // registration, restore an unrelated session or select another route.
-        val plan=remember {ChatGptProvider()}
+        // This free local open-source distribution uses its own registrations.
+        // No sign-in or network request is started until the user chooses Connect.
+        val plan=remember {ChatGptProvider.eligibleLocalApp(applicationContext)}
         val external=remember {externalBrowser()}
         val account=rememberChatGptAccount(lifecycle,plan,options,external)
         var immersive by remember {mutableStateOf(options.getBoolean(START_IMMERSIVE,true))}

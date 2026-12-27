@@ -1,6 +1,7 @@
 package dev.harwbrowse
 
 import android.content.Context
+import android.os.SystemClock
 import dev.harwbrowse.siwc.*
 import dev.harwbrowse.translation.Preview
 import dev.harwbrowse.translation.Request
@@ -23,11 +24,23 @@ internal data class ChatGptStatus(
     val phase: ChatGptPhase, val canConnect: Boolean, val canDisconnect: Boolean,
     val models: List<PlanModel> = emptyList(),
     // Local projection revision only. The owner compares snapshots across resume.
-    val revision: Long = 0
+    val revision: Long = 0,
+    // Stable elapsed-clock ceiling derived by the authenticated provider, never by UI.
+    val grantUntilElapsedMs: Long = 0
 ) {
-    // No approved private mobile registration, verified App Link and transport grant
-    // are provisioned in this build. Local sign-in or a model listing cannot enable it.
-    val canTranslate: Boolean get() = false
+    val canTranslate: Boolean get() = phase == ChatGptPhase.CONNECTED &&
+        models.isNotEmpty() && grantUntilElapsedMs > 0 &&
+        SystemClock.elapsedRealtime() < grantUntilElapsedMs
+}
+
+// Token exchange already caps service lifetime at one day. Bind a monotonic
+// ceiling once when the exact credential and model catalog are verified.
+internal fun planGrantDeadline(expires: Long, now: Long, elapsed: Long): Long {
+    if (now < 0 || elapsed < 0 || expires <= now) return 0
+    val seconds = expires - now
+    if (seconds !in 1..86_400L) return 0
+    val millis = seconds * 1000L
+    return if (elapsed <= Long.MAX_VALUE - millis) elapsed + millis else 0
 }
 
 // Persist an unusable binding before spending a rotating refresh token. A crash,
@@ -85,7 +98,10 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
 
     private class State(val phase: ChatGptPhase, val expires: Long = 0,
                         val models: List<PlanModel> = emptyList(), val session: String = id(),
-                        val revision: Long = revisions.incrementAndGet(), val catalogPin: ByteArray? = null)
+                        val revision: Long = revisions.incrementAndGet(), val catalogPin: ByteArray? = null) {
+        val grantUntilElapsedMs = if (catalogPin != null && models.isNotEmpty())
+            planGrantDeadline(expires, now(), SystemClock.elapsedRealtime()) else 0L
+    }
     @Volatile private var state = State(ChatGptPhase.UNAVAILABLE)
     @Volatile private var attempt: Job? = null
     @Volatile private var selection: TranslationRoute? = null
@@ -94,12 +110,15 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
         val seen = state
         if (signingOut.get()) return ChatGptStatus(ChatGptPhase.UNAVAILABLE, false, false,
             revision = seen.revision)
-        val phase = if (seen.phase == ChatGptPhase.CONNECTED && now() >= seen.expires)
+        val phase = if (seen.phase == ChatGptPhase.CONNECTED && (now() >= seen.expires ||
+            (seen.grantUntilElapsedMs > 0 && SystemClock.elapsedRealtime() >= seen.grantUntilElapsedMs)))
             ChatGptPhase.EXPIRED else seen.phase
         return ChatGptStatus(phase,
             app != null && phase in setOf(ChatGptPhase.DISCONNECTED, ChatGptPhase.EXPIRED, ChatGptPhase.REVOKED),
             app != null && phase != ChatGptPhase.CONNECTING && phase != ChatGptPhase.DISCONNECTED,
-            if (phase == ChatGptPhase.CONNECTED) seen.models.toList() else emptyList(), seen.revision)
+            if (phase == ChatGptPhase.CONNECTED) seen.models.toList() else emptyList(), seen.revision,
+            if (app != null && phase == ChatGptPhase.CONNECTED && seen.catalogPin != null)
+                seen.grantUntilElapsedMs else 0L)
     }
 
     private fun record(context: Context): Credentials? {

@@ -1,6 +1,7 @@
 package dev.harwbrowse
 
 import dev.harwbrowse.siwc.*
+import dev.harwbrowse.account.accountSnapshot
 import dev.harwbrowse.translation.Literal
 import dev.harwbrowse.translation.Preview
 import dev.harwbrowse.translation.TranslationRoute
@@ -15,6 +16,25 @@ import org.robolectric.RobolectricTestRunner
 class ChatGptProviderTest {
     private val host = "urn:uuid:00000000-0000-4000-8000-000000000001"
     private val client = "oaiapp_sample"
+
+    @Test fun verifiedCatalogGrantProjectsARealBoundedPlanChoice() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val model = PlanModel("sample", "Sample")
+        val deadline = planGrantDeadline(1010L, 1000L, now)
+        assertEquals(now + 10_000L, deadline)
+        assertEquals(0L, planGrantDeadline(1000L, 1000L, now))
+        assertEquals(0L, planGrantDeadline(Long.MAX_VALUE, 1000L, now))
+        val linked = ChatGptStatus(ChatGptPhase.CONNECTED, false, true, listOf(model), 9L, deadline)
+        assertTrue(linked.canTranslate)
+        val snapshot = linked.accountSnapshot(1, true, true)
+        assertTrue(snapshot.translationApproved)
+        assertEquals(deadline, snapshot.validUntilElapsedMs)
+        assertTrue(snapshot.eligible(now))
+        assertFalse(snapshot.eligible(deadline))
+        assertFalse(linked.copy(phase = ChatGptPhase.EXPIRED).canTranslate)
+        assertFalse(linked.copy(models = emptyList()).canTranslate)
+        assertFalse(linked.copy(grantUntilElapsedMs = 0L).canTranslate)
+    }
 
     @Test fun noDeploymentGrantMeansNoSignInOrRequests() = runBlocking {
         val provider = ChatGptProvider()

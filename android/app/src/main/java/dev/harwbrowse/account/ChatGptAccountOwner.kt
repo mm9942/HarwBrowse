@@ -72,7 +72,10 @@ internal fun ChatGptStatus.accountSnapshot(
         accountNumber = if (linked) 1 else null,
         canConnect = canConnect && hasBrowser,
         canDisconnect = canDisconnect && link != LinkPhase.Revoked,
-        // No native expiry-bound dispatch grant is available in this contract.
+        // Only the provider's verified credential/catalog projection permits a
+        // subsequent separate page review. A linked account alone remains preview-only.
+        translationApproved = linked && canTranslate,
+        validUntilElapsedMs = if (linked && canTranslate) grantUntilElapsedMs else 0L,
         localPreviewOnly = linked && !canTranslate,
         models = if (linked) models.map { TranslationModel(it.slug, it.displayName) } else emptyList(),
         issue = notice, welcomePending = linked && !welcomeSeen
