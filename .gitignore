@@ -1,0 +1,19 @@
+# Local Android/Rust output and machine-specific settings
+.gradle/
+.kotlin/
+**/build/
+**/target/
+local.properties
+*.apk
+*.aab
+*.hprof
+# Never commit credentials or release signing material
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+password.txt
