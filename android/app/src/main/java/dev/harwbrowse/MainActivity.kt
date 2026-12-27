@@ -1376,10 +1376,11 @@ class MainActivity : ComponentActivity() {
                         }
                         "routes" -> {
                             Text("Browser · direkt über System-WebView")
-                            Text("Seitenübersetzung · Nach deiner Freigabe gehen bis zu acht Anfragen an die OpenAI API. Dazu können bereits geladene Texte außerhalb des Bildschirms gehören. Die Website sieht die eingefügten Übersetzungen.")
-                            Text("Chat und Textübersetzung · direkter API-Aufruf nach Freigabe. Keine Harw-Kopplung.")
+                            Text("Seitenübersetzung · Harwness mit lokal eingerichtetem Anbieter oder die bisherigen explizit gewählten API-/ChatGPT-Wege. Der jeweilige Anbieter erhält den freigegebenen Text; die Website sieht die eingefügte Übersetzung.")
+                            Text("Die lokale Harwness-Bibliothek ist kein freigegebener Remote-UIA- oder VPN-Zugang.")
                             Text("Weitere Schutzprofile sind bis zum Nachweis von Speichertrennung und Netzwerkweg gesperrt.")
-                            listOf(Capability.TOR,Capability.VPN).forEach {BlockedFeature(it)}
+                            BlockedFeature(Capability.TOR)
+                            HarwVpnStatusPanel()
                             MenuRow("eye","Privates Profil öffnen",PrivateProfileLease.available() && networkReady && tabs.size<8 && !tab.busy) {action("newPrivate")}
                             if(!PrivateProfileLease.available())Text("Getrennter WebView-Speicher nicht verfügbar oder Bereinigung ausstehend.")
                         }
@@ -1414,7 +1415,8 @@ class MainActivity : ComponentActivity() {
                             }
                             Text("Bestehende Tabs bleiben unverändert. Direkte Onion-Ziele gesperrt. Kein vollständiger DNS-Schutz.")
                             MenuRow("settings","Cookies und Website-Daten") {dataOpen=true}
-                            listOf(Capability.TOR,Capability.VPN).forEach {BlockedFeature(it)}
+                            BlockedFeature(Capability.TOR)
+                            HarwVpnStatusPanel()
                             MenuRow("eye","Privates Profil öffnen",PrivateProfileLease.available() && networkReady && tabs.size<8 && !tab.busy) {action("newPrivate")}
                             if(!PrivateProfileLease.available())Text("Getrennter WebView-Speicher nicht verfügbar oder Bereinigung ausstehend.")
                         }

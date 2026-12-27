@@ -10,8 +10,10 @@ plugins {
 // Browser release identity: public digest of the explicitly rotated Beta 6 certificate.
 // Separate from the paired Harw owner identity below.
 val browserBetaSignerSha256 = "8941650b5ecc53c7febd73ae2813e34b186f4aa191551acdf115a20c1b2c56ed"
-// The companion's separate release certificate is provisioned in reviewed source.
-val harwOwnerCertSha256 = ""
+// Confirmed current certificate across Harw 0.3.15 (18) and 0.3.19 (22).
+// Explicit override must be independently reviewed; empty disables owner binding.
+val harwOwnerCertSha256 = providers.gradleProperty("harwOwnerCertSha256")
+    .orElse("454a7b9288007b6a4aa01a6b16807b9d2490f3d6358fc6fcf8ad74f8818aa745").get()
 require(harwOwnerCertSha256.isEmpty() ||
     (harwOwnerCertSha256.matches(Regex("[0-9a-f]{64}")) && harwOwnerCertSha256.any { it != '0' }))
 val sdkPath = providers.gradleProperty("harwInputs").orNull
