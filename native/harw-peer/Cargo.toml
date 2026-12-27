@@ -1,0 +1,10 @@
+[package]
+name = "harwbrowse-peer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+harwness-sdk = { git = "https://github.com/mm9942/Harwness.git", rev = "0f4b914653125ae94fb403ba740b037e1a487585", default-features = false, features = ["remote", "onion"] }
+harw-app-adapter = { git = "https://github.com/mm9942/Harwness.git", rev = "0f4b914653125ae94fb403ba740b037e1a487585" }
+harw-app-paired-ffi = { git = "https://github.com/mm9942/Harwness.git", rev = "0f4b914653125ae94fb403ba740b037e1a487585" }

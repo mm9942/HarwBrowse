@@ -1,0 +1,159 @@
+package dev.harwbrowse
+
+import dev.harwbrowse.siwc.*
+import dev.harwbrowse.translation.Literal
+import dev.harwbrowse.translation.Preview
+import dev.harwbrowse.translation.TranslationRoute
+import org.json.JSONObject
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class ChatGptProviderTest {
+    private val host = "urn:uuid:00000000-0000-4000-8000-000000000001"
+    private val client = "oaiapp_sample"
+
+    @Test fun noDeploymentGrantMeansNoSignInOrRequests() = runBlocking {
+        val provider = ChatGptProvider()
+        assertFalse(provider.restore().canConnect)
+        assertEquals(ChatGptPhase.UNAVAILABLE, provider.connect { fail("Unexpected browser") }.phase)
+        assertTrue(provider.loadModels().models.isEmpty())
+        assertNull(provider.previewRoute("example", Target.Deutsch, Usage(1, 100, 0)))
+        assertFalse(provider.status().canTranslate)
+        assertEquals(ChatGptSignOut.UNAVAILABLE, provider.disconnect())
+    }
+
+    @Test fun sessionChangesInvalidateMatchingCatalogSnapshots() {
+        val client = ChatGptProvider()
+        assertEquals(client.status(), client.status())
+        assertNotEquals(client.status(), ChatGptProvider().status())
+        val model = PlanModel("demo", "Demo")
+        val first = ChatGptStatus(ChatGptPhase.CONNECTED, false, true, listOf(model), 1L)
+        val later = first.copy(revision = 2L)
+        assertNotEquals(first, later)
+        assertFalse(later.canTranslate)
+    }
+
+    @Test fun registrationAndReturningAccountAreDistinct() {
+        val first = SiwcAttempt(49152, host, null)
+        val again = SiwcAttempt(49153, host, client)
+        assertTrue(first.authorizeUrl.contains("agent_name_hint=HarwBrowse"))
+        assertTrue(first.authorizeUrl.contains("code_challenge_method=S256"))
+        assertFalse(first.authorizeUrl.contains(first.verifier))
+        assertFalse(again.authorizeUrl.contains("agent_name_hint"))
+        assertNotEquals(first.state, again.state)
+        assertNotEquals(first.nonce, again.nonce)
+        assertNotEquals(first.verifier, again.verifier)
+        val callback = "/auth/callback?state=" + first.state + "&code=sample"
+        assertTrue(runCatching { first.callback(callback) }.isFailure)
+        assertTrue(first.callback(callback + "&client_id=" + client) is SiwcCallback.Code)
+        val returning = "/auth/callback?state=" + again.state + "&code=sample"
+        assertTrue(again.callback(returning) is SiwcCallback.Code)
+        for (invalid in listOf(callback, returning + "&state=duplicate", returning + "&error=access_denied",
+            returning + "&client_id=oaiapp_other", returning + "#fragment", "https://example.org" + returning)) {
+            assertTrue(runCatching { again.callback(invalid) }.isFailure)
+        }
+        assertEquals(SiwcCallback.Denied, again.callback("/auth/callback?state=" + again.state + "&error=access_denied"))
+    }
+
+    @Test fun identityDoesNotGrantPlanUsage() {
+        val scopes = "openid offline_access resource.invoke chatgpt.tokens.use.direct"
+        assertTrue(hasPlan(scopes))
+        scopes.split(" ").forEach { assertFalse(hasPlan(scopes.replace(it, ""))) }
+        assertFalse(hasPlan("openid profile email"))
+        assertFalse(hasPlan(scopes + ".extra"))
+        assertFalse(ChatGptStatus(ChatGptPhase.CONNECTED, false, true).canTranslate)
+    }
+
+    @Test fun discoveryPreservesOrderAndRejectsDuplicateSlugsAndKeys() {
+        val a = """{"slug":"a","visibility":"list","display_name":"Alpha"}"""
+        val b = """{"slug":"b","visibility":"list","display_name":"Beta"}"""
+        val hidden = """{"visibility":"hidden"}"""
+        fun catalog(items: String) = visibleModels("""{"models":[$items]}""")
+        assertEquals(listOf("b", "a"), catalog("$b,$hidden,$a").map { it.slug })
+        assertTrue(runCatching { catalog("$a,$a") }.isFailure)
+        assertTrue(runCatching { strictObject("""{"scope":"x","scope":"y"}""") }.isFailure)
+    }
+
+    @Test fun closedDeploymentDoesNotReadThePageOrAcceptFabricatedAuthority() {
+        val provider = ChatGptProvider()
+        val route = TranslationRoute(Destination("local", "openai-chatgpt-plan", "example", "stamp"),
+            Target.Deutsch, Usage(1, 2048, 0))
+        val shown = Preview(route, "digest", 0, 1, listOf(Literal("n0", "Sample")))
+        assertFalse(provider.issuedHere(Any()))
+        var sampled = false
+        assertNull(PlanPageApproval.onClick(provider, shown) { sampled = true; null })
+        assertFalse(sampled)
+        assertEquals("Sample", reviewedSlots(shown, setOf("n0")).single().text)
+        assertTrue(runCatching { reviewedSlots(shown, emptySet()) }.isFailure)
+        assertTrue(runCatching { reviewedSlots(shown, setOf("n1")) }.isFailure)
+        val secret = Preview(route, "digest", 0, 1, listOf(Literal("n0", "Password")))
+        assertTrue(runCatching { reviewedSlots(secret, setOf("n0")) }.isFailure)
+    }
+
+    @Test fun onlyCompleteExactSlotSetsCanReachTheCompiler() {
+        val rows = listOf(Literal("n0", "One"), Literal("n1", "Two"))
+        fun event(values: String): String {
+            val body = JSONObject.quote(values)
+            return """data: {"type":"response.completed","response":{"id":"sample","status":"completed","model":"demo","usage":{"output_tokens":12},"output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":$body}]}]}}""" + "\n\n"
+        }
+        val valid = event("""{"n1":"Zwei","n0":"Eins"}""")
+        fun read(stream: String) = completedPlan(stream, "demo", rows, 20)
+        assertEquals(listOf("Eins", "Zwei"), read(valid).map { it.text })
+        for (invalid in listOf(
+            "data: [DONE]\n\n", valid + valid, valid.replace("demo", "other"),
+            valid.replace("output_tokens\":12", "output_tokens\":25"),
+            event("""{"n0":"Eins"}"""), event("""{"n0":"Eins","n2":"Falsch"}"""),
+            event("""{"n0":"Eins","n1":"Zwei","n1":"Drei"}"""),
+            event("""{"n0":"Eins","n1":"<button>"}""")
+        )) assertTrue(runCatching { read(invalid) }.isFailure)
+    }
+
+    @Test fun refreshNeverSpendsBeforeDurableMarkerOrClearsItBeforeCommit() {
+        val binding = listOf("host", "client", "subject")
+        val marked = binding + "reauthorize"
+        var saved = binding
+        val steps = mutableListOf<String>()
+        fun rotate(failAt: String): String = rotateGrant(binding,
+            saveBinding = { value ->
+                val step = if (value == marked) "block" else "enable"
+                steps.add(step)
+                if (step == failAt) false else { saved = value; true }
+            },
+            exchange = {
+                assertEquals(marked, saved)
+                steps.add("exchange")
+                check(failAt != "exchange")
+                "replacement"
+            },
+            saveGrant = {
+                assertEquals(marked, saved)
+                steps.add("commit")
+                failAt != "commit"
+            })
+        val sequence = listOf("block", "exchange", "commit", "enable")
+        sequence.forEachIndexed { i, failed ->
+            steps.clear()
+            saved = binding
+            assertTrue(runCatching { rotate(failed) }.isFailure)
+            assertEquals(sequence.take(i + 1), steps)
+            assertEquals(if (i == 0) binding else marked, saved)
+        }
+        steps.clear()
+        saved = binding
+        assertEquals("replacement", rotate(""))
+        assertEquals(sequence, steps)
+        assertEquals(binding, saved)
+    }
+
+    @Test fun onlyTheReviewedSinglePlanAllowanceIsAccepted() {
+        val single = Usage(1, 2048, 0)
+        assertFalse(admitsPlan(single.copy(tokens = 4096)))
+        assertFalse(admitsPlan(single.copy(micros = 1)))
+        assertFalse(admitsPlan(single.copy(requests = 2)))
+        assertTrue(admitsPlan(single))
+    }
+}

@@ -1,0 +1,8 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/harw_icon_base"/>
+    <item>
+        <inset android:inset="10%">
+            <bitmap android:src="@drawable/harw_globe_lion" android:gravity="fill" android:filter="true"/>
+        </inset>
+    </item>
+</layer-list>

@@ -1,0 +1,1405 @@
+package dev.harwbrowse
+
+import dev.harwbrowse.account.*
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import android.os.Bundle
+import android.webkit.*
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import java.util.UUID
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import dev.harwbrowse.translation.IsolatedWorldArticleBridge
+import dev.harwbrowse.translation.ApprovedPageVisit
+import dev.harwbrowse.translation.translateVisit
+import dev.harwbrowse.translation.WorldGrant
+import dev.harwbrowse.translation.WorldPolicy
+import dev.harwbrowse.translation.WorldState
+import android.widget.Toast
+import dev.harwbrowse.tabs.TabLedger
+import dev.harwbrowse.translation.BridgeState
+import dev.harwbrowse.translation.TrustedPageTranslationBridge
+import dev.harwbrowse.translation.PagePath
+import dev.harwbrowse.translation.Literal
+
+
+internal class Tab(private val context: Context, val demo: Boolean, private val networkReady: Boolean, val scripts:Boolean, private val historyLog:OriginHistory) : BrowserEnginePort {
+    val id = UUID.randomUUID().toString()
+    var pinned by mutableStateOf(false)
+    var category by mutableStateOf("")
+    var topic by mutableStateOf("")
+    var workLabel by mutableStateOf("")
+    var visits by mutableStateOf(0L)
+    var selected by mutableStateOf(0L)
+    var title by mutableStateOf("")
+    var siteIcon by mutableStateOf<Bitmap?>(null)
+        private set
+    var preview by mutableStateOf<Bitmap?>(null)
+    private val compiler = SurfaceCompiler(id)
+    var slot by mutableStateOf(compiler.observe(false))
+        private set
+    var origin by mutableStateOf(if (demo) "Lokale Demo" else if (networkReady) "Neuer Tab" else "Offline · Worker-Schutz fehlt")
+        private set
+    private var failed = false
+    var address by mutableStateOf("")
+    var status by mutableStateOf("Original")
+    var ready by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+    var back by mutableStateOf(false)
+    var forward by mutableStateOf(false)
+    private var epoch = 0L
+    private var closed = false
+    var discarded by mutableStateOf(false)
+        private set
+    var article by mutableStateOf<IsolatedWorldArticleBridge?>(null)
+        private set
+    var permission by mutableStateOf<ArticleApproval?>(null)
+        private set
+    var sheet by mutableStateOf(false)
+    // Only a finished touch-scroll can request another viewport. Text reflow,
+    // renderer scripts and programmatic scroll callbacks never issue a request.
+    var viewportGesture by mutableStateOf(0L)
+        private set
+    fun scrolledByUser() {
+        if(sheet && article!=null && ready && view.isShown && view.hasWindowFocus()) viewportGesture++
+    }
+    val localAccess=LocalAccessController()
+    private val document=DocumentLifecycle()
+    private val searchHost by lazy {
+        NativePageSearch.Host(view) {
+            slot.takeIf {ready && !discarded && !closed && view.isShown}
+        }
+    }
+    fun openSearch(expected:EngineSlot,report:(Int,Int)->Unit)=searchHost.open(expected,report)
+    private fun invalidateDocument(target:String?, traversal:Boolean=false) {
+        undoneSlot=null
+        searchHost.reset()
+        document.prepare(target,traversal)
+        ready=false
+        committedUrl=null
+        title=""
+        siteIcon=null
+    }
+    private fun publishPage(v:WebView) {
+        if(!document.ready || closed || failed || discarded || ready || v.url!=address) return
+        title=v.title.orEmpty().filterNot {it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069'}.take(80)
+        siteIcon=v.favicon?.takeIf { !it.isRecycled && it.width in 1..512 && it.height in 1..512 }
+        slot=compiler.observe(false)
+        ready=true
+    }
+    private var committedUrl:String?=null
+    fun currentArticle(url:String):Boolean = !closed && !demo && !discarded && !busy &&
+        !failed && ready && networkReady && scripts && view.settings.javaScriptEnabled &&
+        !view.settings.blockNetworkLoads && view.isShown && view.hasWindowFocus() &&
+        view.certificate!=null && view.url==url && address==url && committedUrl==url &&
+        directOrigin(url)==origin
+    private var planSession:VisiblePagePlan?=null
+    var paired by mutableStateOf<ApprovedPageVisit?>(null)
+        private set
+    var pairedRunning by mutableStateOf(false)
+        private set
+
+    fun dismissTranslation() {
+        if (pairedRunning) dropArticle() else sheet=false
+    }
+    fun bindPlan(run:VisiblePagePlan):Boolean {
+        val grant=run.grant
+        val bridge=standby ?: return false
+        if(!sheet || !pagePrepared || !currentArticle(grant.url) || grant.surface!==slot ||
+            grant.origin!=origin || grant.url!=expectedPage || grant.route.destination.route!=dev.harwbrowse.translation.PLAN_ROUTE ||
+            article!=null || permission!=null || paired!=null || planSession!=null || run.current()!=grant) return false
+        planSession=run
+        if(!bridge.bindCurrent(grant,slot)) {
+            planSession=null
+            return false
+        }
+        standby=null
+        article=bridge
+        return true
+    }
+    fun cancelPlan(run:VisiblePagePlan) {
+        if(planSession!==run || article?.state==WorldState.Applied) return
+        val uncertain=article?.state in listOf(WorldState.Applying,WorldState.Restoring)
+        dropArticle()
+        Toast.makeText(context,if(uncertain) "Änderung unklar. Keine Wiederholung."
+            else "Ausschnitt nicht mehr freigegeben. Keine automatische Wiederholung.",Toast.LENGTH_LONG).show()
+    }
+    fun viewportChanged() { planSession?.moved() }
+    val planTarget get()=planSession?.grant?.route?.target
+    val planModel get()=planSession?.grant?.route?.destination?.model
+    private var standby by mutableStateOf<IsolatedWorldArticleBridge?>(null)
+    // A successful local undo retires the isolated JS world. Remember only
+    // the exact engine generation, never the old authority or page content.
+    private var undoneSlot by mutableStateOf<EngineSlot?>(null)
+    fun canReopenOriginal(expected:EngineSlot,url:String):Boolean =
+        sheet && undoneSlot===expected && slot===expected && article==null &&
+        permission==null && paired==null && planSession==null && standby==null &&
+        currentArticle(url) && ArticleApproval.eligibleUrl(url,origin)
+
+    private var expectedPage:String?=null
+    private var preparedEpoch:Long?=null
+    val pagePrepared get()=standby?.state==WorldState.Ready && preparedEpoch==slot.epoch
+    private fun retireStandby() {
+        val old=standby
+        standby=null
+        expectedPage=null
+        preparedEpoch=null
+        old?.invalidate()
+    }
+    private fun preparePage(raw:String) {
+        retireStandby()
+        if(demo || !scripts || !networkReady || closed || discarded) return
+        val pin=directOrigin(raw) ?: return
+        val target=if(raw==pin) "$pin/" else raw
+        if(!ArticleApproval.eligibleUrl(target,pin)) return
+        val bridge=IsolatedWorldArticleBridge.prepare(view,target,pin,
+            active={ currentArticle(target) && preparedEpoch==slot.epoch }) {
+            val owner=paired
+            val plan=planSession
+            if(plan!=null) plan.current()
+            else if(owner!=null) owner.current()?.takeIf {
+                it.surface===slot && it.url==target && permission==null &&
+                    (it==owner.grant || (owner is BinderPageVisit &&
+                        !it.captureAllowed && !it.shareWithPage && WorldPolicy.matches(owner.grant,it,true)))
+            } else permission?.takeIf {it.initial.surface==slot && it.initial.url==target}?.live(slot)
+        }
+        if(bridge.state!=WorldState.Waiting) return
+        standby=bridge
+        expectedPage=target
+        bridge.onInvalidated={
+            if(standby===bridge) standby=null
+            if(article===bridge) {
+                undoneSlot=if(currentArticle(target))
+                    permission?.restoredSurface(bridge.state,bridge.sections,slot,target) else null
+                article=null
+                releasePermit()
+                Toast.makeText(context,when(bridge.state) {
+                    WorldState.Restored -> "Original wiederhergestellt"
+                    WorldState.Unknown -> "Änderung unklar. Keine automatische Wiederholung."
+                    WorldState.NativePanel -> "Kein geeigneter sichtbarer Text gefunden."
+                    else -> "Seite geändert. Übersetzung beendet."
+                },Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    fun authorizeArticle(issuer:ArticleApproval):Boolean {
+        val grant=issuer.initial
+        val bridge=standby ?: return false
+        if(!sheet || !pagePrepared || !currentArticle(grant.url) || grant.surface!=slot ||
+            grant.origin!=origin || article!=null || permission!=null || paired!=null || grant.url!=expectedPage) return false
+        permission=issuer
+        if(!bridge.bindCurrent(grant,slot)) {
+            permission=null
+            issuer.revoke()
+            return false
+        }
+        standby=null
+        article=bridge
+        return true
+    }
+    // Native-only callback, never a deep link, intent argument or WebView API.
+    // Owner approval and exact capture must both survive the asynchronous job.
+    suspend fun translateRegisteredPage(visit:ApprovedPageVisit):WorldState {
+        check(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
+        val grant=visit.grant
+        val bridge=standby
+        if(bridge==null || !pagePrepared || !sheet || grant.surface!=slot ||
+            grant.origin!=origin || grant.url!=expectedPage || !currentArticle(grant.url) ||
+            permission!=null || article!=null || paired!=null || visit.current()!=grant ||
+            grant.route.destination.route in setOf("https://api.openai.com/v1/responses","openai-chatgpt-plan")) {
+            visit.revoke()
+            return WorldState.Stale
+        }
+        paired=visit
+        var done=false
+        try {
+            if(!bridge.bindCurrent(grant,slot)) return WorldState.Stale
+            standby=null
+            article=bridge
+            pairedRunning=true
+            val result=bridge.translateVisit(visit,foreground={
+                sheet && article===bridge && paired===visit && permission==null &&
+                    slot==grant.surface && origin==grant.origin && currentArticle(grant.url)
+            })
+            val samePage=paired===visit && article===bridge && sheet && slot==grant.surface &&
+                currentArticle(grant.url) && visit.current()==grant
+            val restoreOnly=grant.restoreAllowed && bridge.hasConfirmedUndo
+            done=samePage && (result==WorldState.Applied || (result==WorldState.Stale && restoreOnly))
+            return when {
+                result==WorldState.Unknown -> WorldState.Unknown
+                !samePage -> WorldState.Stale
+                else -> result
+            }
+        } finally {
+            if(paired===visit) {
+                pairedRunning=false
+                if(!done) dropArticle()
+            }
+        }
+    }
+    fun releaseEmpty(bridge:IsolatedWorldArticleBridge):Boolean {
+        if(article!==bridge || !bridge.releaseEmpty()) return false
+        permission?.revoke()
+        permission=null
+        article=null
+        standby=bridge
+        return true
+    }
+    private fun releasePermit() {
+        localAccess.dismiss()
+        planSession?.close()
+        planSession=null
+        permission?.revoke()
+        permission=null
+        val owner=paired
+        pairedRunning=false
+        paired=null
+        owner?.revoke()
+        sheet=false
+    }
+    private fun dropArticle() {
+        releasePermit()
+        val old = article
+        article = null
+        old?.invalidate()
+    }
+    private fun checkBroker(status: CredentialStatus?): Boolean {
+        if (status == CredentialStatus.DISCARD_VIEW && !discarded) {
+            discarded = true
+            view.visibility = android.view.View.GONE
+            view.stopLoading()
+            dropArticle()
+        }
+        return !discarded && !closed
+    }
+    // Leaving the foreground revokes transmission immediately. Only an
+    // acknowledged local undo may survive, never a pending or paired write.
+    fun suspendUi() {
+        val grant=permission
+        val bridge=article
+        if(!closed && !discarded && !failed && grant!=null && bridge?.hasConfirmedUndo==true &&
+            grant.initial.url==address && address==committedUrl && grant.preserveUndo(slot)) {
+            localAccess.dismiss()
+            sheet=false
+            checkBroker(view.credentials.invalidate())
+        } else revoke()
+    }
+    fun revoke(): Boolean {
+        editor?.cancelRestore()
+        dropArticle()
+        return !closed && checkBroker(view.credentials.invalidate())
+    }
+    fun credentialStatus(kind: SiteCredential) {
+        if (closed || discarded || demo) return
+        val status=view.credentials.status(kind)
+        checkBroker(status)
+        Toast.makeText(context,status.message,Toast.LENGTH_LONG).show()
+    }
+    val view: CredentialWebView = CredentialWebView(context).apply {
+        settings.apply {
+            if(!demo) configureReadingViewport()
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            blockNetworkLoads = demo || !networkReady
+            javaScriptEnabled = scripts
+            domStorageEnabled = !demo
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                val target=r.url.toString()
+                if (r.isForMainFrame) {
+                    if(!this@Tab.revoke() || !allowsNavigation(demo,target)) return true
+                    preparePage(target)
+                }
+                return !allowsNavigation(demo,target)
+            }
+
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) =
+                resourceGate(demo, r.url.toString())
+
+            override fun onPageCommitVisible(v: WebView, url: String) {
+                if (!demo && !closed && !discarded && !failed && v.url == url) {
+                    origin=document.commit(url,v.url) ?: return
+                    committedUrl=url
+                    if (v.isShown && article == null && !checkBroker(credentials.commit(url))) return
+                    historyLog.committed(origin)
+                    publishPage(v)
+                }
+            }
+
+            override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
+                if (r.isForMainFrame && (demo || document.error(r.url.toString()))) {
+                    retireStandby()
+                    invalidateDocument(null)
+                    revoke()
+                    failed = true
+                    origin = "Ladefehler"
+                }
+            }
+
+            override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
+                handler.cancel()
+                retireStandby()
+                invalidateDocument(null)
+                revoke()
+                failed = true
+                origin = "Zertifikatsfehler"
+            }
+
+            override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) {
+                if(!revoke()) {
+                    v.stopLoading()
+                    return
+                }
+                invalidateDocument(null)
+                if(preparedEpoch!=null || expectedPage!=url) retireStandby()
+                failed = false
+                if (!demo) {
+                    origin = "Wird geladen …"
+                    if (!document.start(url)) {
+                        failed = true
+                        origin = "Ziel blockiert"
+                        v.stopLoading()
+                        return
+                    }
+                }
+                slot = compiler.observe(true)
+                if(standby!=null) preparedEpoch=slot.epoch
+                siteIcon = null
+                preview = null
+                this@Tab.title = ""
+                ready = false
+                if (!demo) address = url
+            }
+
+            override fun onScaleChanged(v:WebView,oldScale:Float,newScale:Float) {
+                if(oldScale!=newScale) viewportChanged()
+            }
+
+            override fun doUpdateVisitedHistory(v: WebView, url: String, reload: Boolean) {
+                if(!demo) {
+                    if(closed || discarded || failed || v.url!=url) return
+                    if(address!=url) {
+                        if(!revoke()) return
+                        retireStandby()
+                        committedUrl=null
+                        searchHost.reset()
+                        ready=false
+                        this@Tab.title=""
+                        siteIcon=null
+                    }
+                    val index=runCatching {
+                        val list=v.copyBackForwardList()
+                        list.currentIndex.takeIf { it in 0 until list.size &&
+                            list.getItemAtIndex(it)?.url==url && v.url==url } ?: -1
+                    }.getOrDefault(-1)
+                    if(!document.history(url,v.url,index)) return
+                    address=url
+                    document.origin?.let {origin=it}
+                    publishPage(v)
+                }
+                back = v.canGoBack()
+                forward = v.canGoForward()
+            }
+
+            override fun onPageFinished(v: WebView, url: String) {
+                if(closed || discarded || failed) return
+                if(!demo && !document.finish(url,v.url)) return
+                back = v.canGoBack()
+                forward = v.canGoForward()
+                if(!demo) {
+                    publishPage(v)
+                    return
+                }
+                this@Tab.title = v.title.orEmpty().filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }.take(80)
+                slot = compiler.observe(false)
+                ready = true
+                // The authored header precedes every form. Never capture other pages.
+                if (demo && v.width > 0 && v.scrollY == 0) {
+                    val density = v.resources.displayMetrics.density
+                    val bitmap = Bitmap.createBitmap(240, 72, Bitmap.Config.ARGB_8888)
+                    val scale = maxOf(240f / v.width, 1f / density)
+                    Canvas(bitmap).apply {
+                        scale(scale, scale)
+                        clipRect(0f, 0f, v.width.toFloat(), 72f * density)
+                        v.draw(this)
+                    }
+                    preview = bitmap
+                }
+            }
+        }
+    }
+
+    private val runtime=WebRuntime(view,scripts,
+        { !demo && networkReady && !closed && !discarded && !busy },
+        { revoke() },{ target ->
+            invalidateDocument(target,traversal=target!=null)
+            preparePage(target ?: address)
+        })
+    override fun navigate(address: String) { tryNavigate(address) }
+
+    // Reopen via a fresh GET, never WebView.reload (which could replay a
+    // form submission). No provider, model, key, DOM or approval is reused.
+    fun reopenForTranslation(expected:EngineSlot,url:String,halted:ArticleApproval?,
+                             selected:()->Boolean):Boolean {
+        if(!selected() || !sheet || slot!==expected || !currentArticle(url) ||
+            !ArticleApproval.eligibleUrl(url,origin) || standby!=null || paired!=null || planSession!=null)
+            return false
+        if(halted==null) {
+            if(!canReopenOriginal(expected,url)) return false
+        } else {
+            val old=article ?: return false
+            if(permission!==halted || halted.initial.surface!==expected || halted.initial.url!=url ||
+                !canReloadStoppedPage(old.state,old.sections,halted.halted)) return false
+        }
+        return navigateDirect(url) { selected() && slot===expected && currentArticle(url) }
+    }
+
+    fun tryNavigate(url:String):Boolean = navigateDirect(url,null)
+
+    private fun navigateDirect(url:String,reopening:(()->Boolean)?):Boolean {
+        if(closed || discarded || busy || !networkReady || demo || !allowsNavigation(false,url) || !revoke()) return false
+        return try {
+            if(!runtime.admits(url)) return false
+            if(reopening!=null) {
+                if(!reopening()) return false
+                preparePage(url)
+                if(standby?.state!=WorldState.Waiting || expectedPage!=url ||
+                    !runtime.admits(url) || !reopening()) {
+                    retireStandby()
+                    return false
+                }
+            }
+            invalidateDocument(url)
+            if(reopening==null) preparePage(url)
+            view.loadUrl(url)
+            address = url
+            origin = "Wird geladen …"
+            siteIcon = null
+            true
+        } catch (_: RuntimeException) {
+            retireStandby()
+            dropArticle()
+            false
+        }
+    }
+    private fun move(offset: Int) {
+        if(!demo) {
+            runtime.run(if(offset<0) WebRuntime.Action.BACK else WebRuntime.Action.FORWARD,address)
+            return
+        }
+        if (!revoke()) return
+        val history = view.copyBackForwardList()
+        val index = history.currentIndex + offset
+        if (index !in 0 until history.size) return
+        val url = history.getItemAtIndex(index)?.url ?: return
+        if (allowsNavigation(demo, url) || demo && url == "https://fixture.invalid/") {
+            view.goBackOrForward(offset)
+        }
+    }
+    override fun previous() = move(-1)
+    override fun next() = move(1)
+    override fun reload() {
+        if(!demo) {
+            runtime.run(WebRuntime.Action.RELOAD,address)
+            return
+        }
+        if (!revoke()) return
+        if (!BuildConfig.DEBUG || !scripts || !view.settings.javaScriptEnabled) return
+        editor?.cancelRestore()
+        editor?.revoke()
+        editor=null
+        ready = false
+        status = "Original"
+        epoch++
+        fun asset(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
+        val script = asset("slots.js") + "\n" + asset("routes.js") +
+            "\nwindow.router=makeRouter('$id','$epoch');router.mount();"
+        val html = asset("demo.html").replace("</html>", "<script>$script</script></html>")
+        view.loadDataWithBaseURL("https://fixture.invalid/", html, "text/html", "UTF-8", null)
+    }
+
+    private var editor: TrustedPageTranslationBridge? = null
+    fun editFixture(group: LocalGroup, values: List<String>): Boolean {
+        if (!demo || closed || !ready || busy || !scripts || status!="Original") return false
+        val bridge=TrustedPageTranslationBridge(this)
+        val edits=values.mapIndexed { i,value -> Literal("n$i",value) }
+        if(bridge.review(PagePath.ReviewedFixture,group,edits)!=BridgeState.Review) return false
+        val shown=bridge.preview() ?: return false
+        if(shown.proposed.map { it.text }!=values || shown.group!=group) return false
+        editor=bridge
+        return bridge.approve(shown)==BridgeState.Applying
+    }
+    fun restoreFixture() {
+        val edited=editor
+        if(edited==null) toggle()
+        else if(edited.restore()!=BridgeState.Restoring && status!="Original") status="Fehler · neu laden"
+    }
+
+    fun toggle(literary: Boolean = false, group:LocalGroup?=null, values:List<String> = emptyList()) {
+        if (!scripts || !view.settings.javaScriptEnabled) return
+        if (group!=null && (!group.valid(values) || status!="Original")) return
+        if (!demo || !ready || busy || closed) return
+        busy = true
+        val expected = epoch
+        fun poll(left: Int) {
+            if (closed || expected != epoch) return
+            view.evaluateJavascript("window.result") { value ->
+                if (closed || expected != epoch) return@evaluateJavascript
+                if (value == "null" && left > 0) {
+                    view.postDelayed({ poll(left - 1) }, 50)
+                } else {
+                    status = when (value) {
+                        "\"de\"" -> "Deutsch"
+                        "\"original\"" -> "Original"
+                        else -> "Fehler · neu laden"
+                    }
+                    busy = false
+                    editor?.observe()
+                }
+            }
+        }
+        val operation=if (group==null) "router.toggle($literary)" else {
+            val data=org.json.JSONObject().put("version",1).put("tab",id).put("epoch",epoch.toString())
+                .put("role",group.wire).put("values",org.json.JSONArray(values))
+            val encoded=android.util.Base64.encodeToString(data.toString().toByteArray(),android.util.Base64.NO_WRAP)
+            "router.reviewed(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('$encoded'),c=>c.charCodeAt(0)))))"
+        }
+        view.evaluateJavascript(
+            "window.result=null;$operation.then(x=>window.result=x,()=>window.result='error');void 0"
+        ) { poll(60) }
+    }
+
+    fun dispose() {
+        if (closed) return
+        closed = true
+        searchHost.dispose()
+        document.close()
+        retireStandby()
+        busy=false
+        dropArticle()
+        editor?.cancelRestore()
+        editor?.revoke()
+        editor=null
+        view.credentials.close()
+        view.stopLoading()
+        (view.parent as? android.view.ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    private val startup = WorkerStartup()
+    private var networkReady = false
+    private val historyLog=OriginHistory()
+    private val chatSession=Session()
+    private val restoredStatus = RestoredJobStatus()
+    private var statusScreen: (() -> Boolean)? = null
+    private var binderStatus: BinderRestoredStatus? = null
+    private var binderPage: BinderPageVisit? = null
+    private var ownerPageVisible: ((Tab) -> Boolean)? = null
+
+    internal suspend fun receiveReviewedBinderPage(review: ReviewedBinderPage): WorldState {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        val grant: WorldGrant = review.grant
+        val target = tabs.singleOrNull { tab ->
+            ownerPageVisible?.invoke(tab) == true && tab.sheet && tab.pagePrepared &&
+                tab.slot === grant.surface && tab.currentArticle(grant.url) &&
+                tab.permission == null && tab.planTarget == null
+        }
+        if (BuildConfig.HARW_OWNER_CERT_SHA256.isEmpty() || binderPage != null ||
+            binderStatus != null || target == null || !WorldPolicy.allowed(grant) ||
+            !grant.captureAllowed || !grant.shareWithPage || !grant.restoreAllowed ||
+            grant.route.destination.route.isBlank() ||
+            grant.route.destination.route in setOf("https://api.openai.com/v1/responses","openai-chatgpt-plan")) {
+            review.close()
+            return WorldState.Stale
+        }
+        val visit = BinderPageVisit(this, target, review, grant) {
+            ownerPageVisible?.invoke(target) == true && hasWindowFocus() &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        binderPage = visit
+        var undo = false
+        try {
+            visit.watch()
+            val state = target.translateRegisteredPage(visit)
+            if (state == WorldState.Applied && target.paired === visit) undo = visit.keepUndo()
+            if (ownerPageVisible?.invoke(target) == true && state in setOf(WorldState.Unknown, WorldState.Stale)) {
+                val notice = if (state == WorldState.Unknown)
+                    "Auftrag unbestätigt. Den bestehenden Auftrag über Harw prüfen."
+                else "Seitenfreigabe beendet. Für eine neue Verbindung ist eine neue Harw-Freigabe erforderlich."
+                android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_LONG).show()
+            }
+            return state
+        } finally {
+            if (!undo) visit.revoke()
+            if (binderPage === visit) binderPage = null
+        }
+    }
+
+    internal suspend fun receiveRestoredBinderOffer(offer: RestoredBinderOffer): Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        val screen = statusScreen
+        val handle = runCatching { offer.correlation }.getOrNull()
+        if (screen == null || !screen() || binderStatus != null || binderPage != null ||
+            restoredStatus.active != null || handle == null) {
+            offer.close()
+            return false
+        }
+        lateinit var reader: BinderRestoredStatus
+        reader = BinderRestoredStatus(this, offer, handle,
+            visible = { statusScreen === screen && screen() },
+            release = { if (binderStatus === reader) binderStatus = null })
+        binderStatus = reader
+        var accepted = false
+        try {
+            accepted = reader.open() && receiveRestoredStatus(reader)
+            return accepted
+        } finally {
+            if (!accepted) reader.close()
+        }
+    }
+
+    // Only an authenticated, restored registration can reach this native handoff.
+    // No launch extra, URL, saved instance state or WebView message is accepted.
+    // Takes ownership, including on rejection.
+    internal fun receiveRestoredStatus(reader: RestoredStatusReader): Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        val screen = statusScreen
+        return restoredStatus.attach(reader) {
+            screen != null && screen === statusScreen && screen() &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                hasWindowFocus() && !isFinishing && !isDestroyed
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            binderPage?.revoke()
+            binderStatus?.close()
+            restoredStatus.detach()
+        }
+    }
+
+    private var presentChat:((EnrolledChat)->Boolean)?=null
+
+    // Native foreground handoff only. Never create a route from launch extras.
+    internal fun receiveEnrolledChat(route:EnrolledChat):Boolean {
+        check(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())
+        if(!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
+            !hasWindowFocus() || isFinishing || isDestroyed) return false
+        return presentChat?.invoke(route)==true
+    }
+    private val tabs = mutableStateListOf<Tab>()
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
+        androidFullscreen(window,getSharedPreferences("browser-options",MODE_PRIVATE).getBoolean(START_IMMERSIVE,true))
+        networkReady = startup.start() == WorkerStartup.Status.INSTALLED
+        tabs.add(Tab(this, false, networkReady,getSharedPreferences("browser-options",MODE_PRIVATE).getBoolean("scripts",true),historyLog))
+        setContent {
+            val scheme = darkColorScheme(
+                surface = Color(0xFF0E0D11), onSurface = Color(0xFFFFF5F9),
+                surfaceContainer = Color(0xFF19161E), surfaceContainerLow = Color(0xFF151218),
+                onSurfaceVariant = Color(0xFFC6B7C5), outlineVariant = Color(0xFF463746),
+                primaryContainer = Color(0xFF421E36), tertiaryContainer = Color(0xFF172D25),
+                onTertiaryContainer = Color(0xFFC4F0E0),
+                primary = Color(0xFFFF80C2), onPrimary = Color(0xFF2B0920)
+            )
+            MaterialTheme(colorScheme = scheme) {
+                Surface(Modifier.fillMaxSize()) { Browser() }
+            }
+        }
+    }
+
+    @Composable private fun Browser() {
+        var tab by remember { mutableStateOf(tabs.first()) }
+        val storage=remember { dev.harwbrowse.tabs.TabLedgerPersistence(applicationContext) }
+        var ledger by remember { mutableStateOf(TabLedger()) }
+        var grouping by remember {mutableStateOf(OverviewGrouping.Flat)}
+        DisposableEffect(storage) {
+            onDispose {
+                ledger.cancelWake()
+                CoroutineScope(Dispatchers.Main.immediate).launch { storage.release() }
+            }
+        }
+        val engines=remember { mutableMapOf<String,TabLedger.Id>() }
+        val dispatch = remember { NavigationDispatch() }
+        DisposableEffect(tab,tab.slot) { onDispose { dispatch.invalidate() } }
+        val options=remember { getSharedPreferences("browser-options",MODE_PRIVATE) }
+        var scripts by remember { mutableStateOf(options.getBoolean("scripts",true)) }
+        var selectionCounter by remember { mutableStateOf(0L) }
+        var manualOrder by remember { mutableStateOf(emptyList<String>()) }
+        var restoredOrder by remember {mutableStateOf(emptyList<TabLedger.Id>())}
+        var sort by remember { mutableStateOf(TabSort.Newest) }
+        fun closeTab(item:Tab) {
+            if (item.busy || tabs.size<=1 || !tabs.remove(item)) return
+            dispatch.invalidate()
+            item.revoke()
+            manualOrder=manualOrder.filterNot { it==item.id }
+            if (item===tab) tab=tabs.last()
+            window.decorView.post { item.dispose() }
+        }
+        fun open(demo: Boolean, disableScripts:Boolean=false) {
+            if (tabs.size>=8 || tab.busy) return
+            if (demo && (!BuildConfig.DEBUG || !scripts)) return
+            dispatch.invalidate()
+            tab.suspendUi()
+            tab = Tab(this, demo, networkReady,scripts && !disableScripts,historyLog)
+            selectionCounter++
+            tab.selected=selectionCounter
+            tabs.add(tab)
+            if (demo) tab.reload()
+        }
+        var mode by remember { mutableStateOf(ChatView.Web) }
+        var chatOpen by remember {mutableStateOf(false)}
+        val chat = mode == ChatView.Full
+        val prefs = remember { getSharedPreferences("translation-preview", MODE_PRIVATE) }
+        var profile by remember { mutableStateOf(readProfile(prefs)) }
+        var settings by remember { mutableStateOf(false) }
+        val webData=remember { WebData() }
+        val session=chatSession
+        val defaults=remember {DirectDefaults()}
+        // No deployment approval for private-app sign-in. Never create a local
+        // registration, restore an unrelated session or select another route.
+        val plan=remember {ChatGptProvider()}
+        val external=remember {externalBrowser()}
+        val account=rememberChatGptAccount(lifecycle,plan,options,external)
+        var immersive by remember {mutableStateOf(options.getBoolean(START_IMMERSIVE,true))}
+        var finding by remember(tab,tab.slot) { mutableStateOf(false) }
+        val scope=rememberCoroutineScope()
+        var grouped by remember {mutableStateOf(prefs.getBoolean("grouped",true))}
+        val favorites=remember {mutableStateListOf<String>()}
+        var sleepers by remember {mutableStateOf(emptyList<TabLedger.Row>())}
+        val renderedSleepers=sleepers
+        val sleeping=renderedSleepers.map {it.layout}
+        fun refreshSleeping() {
+            sleepers=ledger.snapshot(TabLedger.GroupBy.NONE,TabLedger.Sort.MANUAL).groups
+                .map {it.representative}.filter {it.state==TabLedger.State.SLEEPING}
+        }
+        var dock by remember {mutableStateOf(Dock.Expanded)}
+        var page by remember {mutableStateOf("")}
+        val stack=remember {mutableStateListOf<String>()}
+        var filter by remember {mutableStateOf("")}
+        var confirmClear by remember {mutableStateOf(false)}
+        var dataOpen by remember {mutableStateOf(false)}
+        val home=!tab.demo && tab.address.isEmpty()
+        val rows=tabs.mapIndexed { i,item ->
+            TabRow(item.id,item.origin,item.title,i,item.selected,item.visits,item.pinned,item.category,item.topic,item.workLabel)
+        }
+        val record=historyLog.enabled
+        val selectedTab=tab.id
+        SideEffect {
+            ledger.recordSelections(record)
+            for(key in engines.keys.toList()) if(rows.none {it.id==key}) engines.remove(key)?.let {ledger.close(it)}
+            rows.forEach { row ->
+                val layout=DormantTab(row.origin,row.pinned,row.category,row.topic,row.workLabel)
+                val id=engines.getOrPut(row.id) { ledger.open(layout,select=false) }
+                ledger.update(id,layout)
+            }
+            engines[selectedTab]?.let {ledger.activate(it)}
+            val stats=ledger.snapshot(TabLedger.GroupBy.NONE).groups.associate {it.representative.id to it.representative.visits}
+            tabs.forEach {item -> item.visits=engines[item.id]?.let { stats[it] } ?: 0L}
+        }
+        var frequentVisible by remember {mutableStateOf(prefs.getBoolean("frequent",true))}
+        val tabById=tabs.associateBy {it.id}
+        val groups=homeGroups(rows,tab.id,manualOrder,record && frequentVisible).map { (label, members) ->
+            label to members.mapNotNull {tabById[it.id]}
+        }
+        val frequent=if(historyLog.enabled && frequentVisible) historyLog.frequent() else emptyList()
+        fun dismiss() {dock=if(mode==ChatView.Full) Dock.Idle else if(!tab.demo && tab.address.isEmpty()) Dock.Expanded else Dock.Idle}
+        fun leavePage() {
+            page=if(stack.isEmpty()) "" else stack.removeAt(stack.lastIndex)
+        }
+        fun show(name:String) {
+            if(page.isNotEmpty() && page!=name) stack.add(page)
+            page=name
+            dismiss()
+        }
+        fun activate(item:Tab) {
+            if(item !in tabs || tab.busy) return
+            dispatch.invalidate()
+            if(item!==tab) { tab.suspendUi() }
+            selectionCounter++
+            item.selected=selectionCounter
+            tab=item
+            page=""
+            stack.clear()
+            mode=if(mode==ChatView.Full) ChatView.Bubble else mode
+            dock=if(!item.demo && item.address.isEmpty()) Dock.Expanded else Dock.Idle
+        }
+        fun visit(value:String,newTab:Boolean=false):Boolean {
+            val ticket = dispatch.begin(tab.slot)
+            val result = dispatch.submit(ticket,tab.takeIf { it in tabs && !it.discarded }?.slot,
+                value,networkReady,tab.busy,newTab || tab.demo,tabs.size) { url, fresh ->
+                if (!fresh) tab.tryNavigate(url)
+                else {
+                    val next = try { Tab(this,false,networkReady,scripts,historyLog) }
+                        catch (_: RuntimeException) { return@submit false }
+                    if (!next.tryNavigate(url)) { next.dispose(); false }
+                    else {
+                        tab.suspendUi()
+                        tabs.add(next)
+                        next.selected=++selectionCounter
+                        tab=next
+                        true
+                    }
+                }
+            }
+            if (result is NavigationResult.Refused) {
+                Toast.makeText(this,result.message,Toast.LENGTH_LONG).show()
+                return false
+            }
+            if(mode==ChatView.Full) mode=ChatView.Bubble
+            page=""
+            stack.clear()
+            dock=Dock.Idle
+            return true
+        }
+        fun restore(i:Int) {
+            val row=renderedSleepers.getOrNull(i) ?: return
+            val owner=ledger
+            val source=tab
+            val start=source.slot
+            if(!hasWindowFocus() || source.discarded || source !in tabs) return
+            val wake=owner.beginWake(row.id) ?: return
+            val item=row.layout
+            val ticket=dispatch.begin(start)
+            var candidate:Tab?=null
+            try {
+                val result=dispatch.submit(ticket,tab.slot,item.origin,networkReady,tab.busy,true,tabs.size) {url,_->
+                    if(wake.origin!=url || url!=directOrigin(url) || ledger!==owner || !hasWindowFocus()) return@submit false
+                    // Layout persistence does not confer script permission.
+                    val next=try {Tab(this,false,networkReady,false,historyLog)} catch(_:RuntimeException){return@submit false}
+                    candidate=next
+                    if(!next.tryNavigate(url) || next.discarded || tab!==source || source.slot!=start ||
+                        source.discarded || source.busy || !networkReady || !hasWindowFocus() ||
+                        ledger!==owner || tabs.size>=8 || !owner.finishWake(wake,true)) return@submit false
+                    next.pinned=item.pinned
+                    next.category=item.category
+                    next.topic=item.topic
+                    next.workLabel=item.workLabel
+                    engines[next.id]=row.id
+                    if(row.id in restoredOrder) manualOrder=awakenedOrder(restoredOrder,engines)
+                    source.suspendUi()
+                    tabs.add(next)
+                    candidate=null
+                    next.selected=++selectionCounter
+                    tab=next
+                    page=""
+                    stack.clear()
+                    if(chat) mode=ChatView.Bubble
+                    dock=Dock.Idle
+                    refreshSleeping()
+                    true
+                }
+                if(result is NavigationResult.Refused) Toast.makeText(this,result.message,Toast.LENGTH_LONG).show()
+            } finally {
+                owner.finishWake(wake,false)
+                candidate?.dispose()
+            }
+        }
+        fun adopt(restored:TabLedger,saving:Boolean):Boolean {
+            val approved=if(saving) tabGroups(rows,false,false,"",sort,manualOrder).map {it.second.single()}
+                .filter {it.origin.length<=512 && it.origin==directOrigin(it.origin)}.sortedByDescending {it.pinned}
+                .map {engines[it.id] ?: return false} else null
+            val by=when(grouping) {
+                OverviewGrouping.Site->TabLedger.GroupBy.ORIGIN
+                OverviewGrouping.Topic->TabLedger.GroupBy.TOPIC
+                OverviewGrouping.Category->TabLedger.GroupBy.CATEGORY
+                OverviewGrouping.Work->TabLedger.GroupBy.WORK
+                OverviewGrouping.Flat->TabLedger.GroupBy.NONE
+            }
+            val order=if(manualOrder.isNotEmpty()) TabLedger.Sort.MANUAL else when(sort) {
+                TabSort.Recent->TabLedger.Sort.RECENT
+                TabSort.Frequent->TabLedger.Sort.FREQUENT
+                else->TabLedger.Sort.MANUAL
+            }
+            if(!restored.adopt(ledger,approved,by,order)) return false
+            ledger=restored
+            if(!saving) {
+                val layout=restored.snapshot()
+                grouping=when(layout.grouping) {
+                    TabLedger.GroupBy.ORIGIN,TabLedger.GroupBy.HOST->OverviewGrouping.Site
+                    TabLedger.GroupBy.TOPIC->OverviewGrouping.Topic
+                    TabLedger.GroupBy.WORK->OverviewGrouping.Work
+                    TabLedger.GroupBy.CATEGORY->OverviewGrouping.Category
+                    TabLedger.GroupBy.NONE->OverviewGrouping.Flat
+                }
+                // The checkpoint stores sleeping IDs, not the old Android engine names.
+                // Rebuild order as each of those exact IDs is explicitly reopened.
+                manualOrder=emptyList()
+                restoredOrder=if(layout.sort==TabLedger.Sort.MANUAL)
+                    restored.snapshot(TabLedger.GroupBy.NONE,TabLedger.Sort.MANUAL).groups
+                        .map {it.representative}.filter {it.state==TabLedger.State.SLEEPING}.map {it.id}
+                    else emptyList()
+                sort=when(layout.sort) {
+                    TabLedger.Sort.RECENT->TabSort.Recent
+                    TabLedger.Sort.FREQUENT->TabSort.Frequent
+                    TabLedger.Sort.MANUAL->TabSort.Newest
+                }
+            }
+            refreshSleeping()
+            return true
+        }
+        fun action(name:String) {
+            if (name in listOf("back","forward","reload")) dispatch.invalidate()
+            when(name) {
+                "idle","dismiss" -> dismiss()
+                "expand" -> dock=Dock.Expanded
+                "address" -> dock=Dock.Address
+                "back" -> {if(tab.back)tab.previous();dismiss()}
+                "forward" -> {if(tab.forward)tab.next();dismiss()}
+                "new","home" -> {
+                    if(tabs.size<8 && !tab.busy) {open(false);if(chat)mode=ChatView.Bubble;dock=Dock.Expanded}
+                    else {filter=""; show("manage")}
+                }
+                "tabs" -> dock=if(dock==Dock.Tabs) Dock.Expanded else Dock.Tabs
+                "quick" -> dock=if(dock==Dock.Quick || dock==Dock.More) Dock.Expanded else Dock.Quick
+                "find" -> {stack.clear();page="";dismiss();finding=true}
+                "translate","paragraph" -> {
+                    dismiss()
+                    if(home || chat || tab.demo) Toast.makeText(this,"Öffne zuerst eine Website.",Toast.LENGTH_SHORT).show()
+                    else if(!tab.ready || directOrigin(tab.address)!=tab.origin)
+                        Toast.makeText(this,"Die Seite ist noch nicht bereit.",Toast.LENGTH_SHORT).show()
+                    else {
+                        finding=false
+                        tab.sheet=true
+                    }
+                }
+                "autofill" -> { dismiss(); tab.credentialStatus(SiteCredential.AUTOFILL) }
+                "passkey" -> { dismiss(); tab.credentialStatus(SiteCredential.PASSKEY) }
+                "revoke" -> { dismiss(); tab.revoke() }
+                "more" -> dock=Dock.More
+                "manage" -> {filter="";show("manage")}
+                "closeChat" -> {session.invalidateDirect();chatOpen=false;mode=ChatView.Web;session.pane="";dock=if(home)Dock.Expanded else Dock.Idle}
+                "chat" -> {chatOpen=true;mode=ChatView.Full;page="";stack.clear();dock=Dock.Idle}
+                "reload" -> {if(!tab.busy)tab.reload();dismiss()}
+                "close" -> {closeTab(tab);dock=Dock.Expanded}
+                "star" -> {
+                    val url=tab.origin
+                    if(directOrigin(url)==url && !favorites.remove(url) && favorites.size<256) favorites.add(url)
+                    dismiss()
+                }
+                else -> show(name)
+            }
+        }
+        val discarded = tabs.filter { it.discarded }
+        LaunchedEffect(discarded) {
+            discarded.forEach { item ->
+                if(tabs.remove(item)) {
+                    dispatch.invalidate()
+                    if(tabs.isEmpty()) tabs.add(Tab(this@MainActivity,false,networkReady,scripts,historyLog))
+                    if(tab===item) tab=tabs.last()
+                    manualOrder=manualOrder-item.id
+                    item.dispose()
+                }
+            }
+        }
+        if(confirmClear) AlertDialog(onDismissRequest={confirmClear=false},
+            title={Text("Verlauf der Sitzung löschen?")},
+            text={Text("${historyLog.entries.size} Adressen und Aufrufzahlen werden entfernt. Die Aufnahme endet. Die Geräteliste bleibt erhalten.")},
+            confirmButton={TextButton({historyLog.clear();ledger.clearHistory();tabs.forEach {it.visits=0L;it.selected=0L};selectionCounter=0;confirmClear=false}) {Text("Löschen")}},
+            dismissButton={TextButton({confirmClear=false}) {Text("Abbrechen")}})
+        if(dataOpen) WebDataDialog(webData) {dataOpen=false}
+        DisposableEffect(session) {
+            ownerPageVisible = { candidate ->
+                tab === candidate && mode != ChatView.Full && page.isEmpty() &&
+                    !settings && !dataOpen && !confirmClear
+            }
+            presentChat={ route ->
+                if(tab.sheet || dataOpen || settings || page.isNotEmpty() ||
+                    !session.openEnrolled(route)) false
+                else { action("chat"); true }
+            }
+            onDispose {
+                ownerPageVisible=null
+                binderPage?.revoke()
+                presentChat=null
+                session.detachEnrolled()
+            }
+        }
+        if(BuildConfig.DEBUG && settings) ModelDialog(profile,false,{ selected ->
+            profile=selected
+            profile.save(prefs)
+            settings=false
+        },{settings=false})
+        BackHandler(page.isNotEmpty() || mode!=ChatView.Web || dock!=Dock.Idle && !(home && dock==Dock.Expanded) || tab.busy || tab.back) {
+            when {
+                page.isNotEmpty() -> leavePage()
+                dock in listOf(Dock.Tabs,Dock.Address,Dock.Quick,Dock.More) -> dismiss()
+                mode==ChatView.Full && session.pane!="" -> session.pane=""
+                mode==ChatView.Full -> { mode=ChatView.Bubble;dismiss() }
+                mode==ChatView.Panel && session.pane!="" -> session.pane=""
+                mode==ChatView.Panel -> mode=ChatView.Bubble
+                !home && (dock==Dock.Expanded || dock==Dock.Hidden) -> dock=Dock.Idle
+                mode==ChatView.Bubble -> mode=ChatView.Web
+                !tab.busy -> {dispatch.invalidate();tab.previous()}
+            }
+        }
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            when(page) {
+                "settings" -> SettingsHome({ route -> when(route) {
+                    "storage" -> dataOpen=true
+                    "find" -> if(!home && !chat && tab.ready) action("find") else
+                        Toast.makeText(this@MainActivity,"Öffne zuerst eine Website.",Toast.LENGTH_SHORT).show()
+                    else -> show(route)
+                } },::leavePage)
+                "manage" -> TabOverview(tabs,rows,tab,manualOrder,sort,filter,{restoredOrder=emptyList();manualOrder=it},{restoredOrder=emptyList();sort=it},::activate,::closeTab,
+                    { item ->
+                        if(item in tabs && !item.busy && sleeping.size<32 && directOrigin(item.origin)==item.origin) {
+                            val id=engines[item.id]
+                            if(tabs.size==1) open(false)
+                            if(id!=null && tabs.size>1 && ledger.sleep(id)) {
+                                engines.remove(item.id)
+                                closeTab(item)
+                                refreshSleeping()
+                            }
+                        }
+                    },sleeping,::restore,{i->renderedSleepers.getOrNull(i)?.let {
+                        ledger.close(it.id)
+                        refreshSleeping()
+                    }},chatOpen,chat,::action,::leavePage,grouping,{grouping=it})
+                "fixture" -> if(BuildConfig.DEBUG) ScreenPage("Lokales Beispiel",::leavePage) {
+                    if(tab.demo && tab.status=="Original" && tab.ready && !tab.busy) {
+                        LocalEditor(applicationContext) {group,values ->
+                            if(tab.editFixture(group,values)) leavePage()
+                            else Toast.makeText(this@MainActivity,"Gruppe nicht mehr aktuell",Toast.LENGTH_SHORT).show()
+                        }
+                    } else if(tab.demo && tab.status=="Deutsch") {
+                        MenuRow("back","Original anzeigen",!tab.busy) {tab.restoreFixture();leavePage()}
+                    } else Text(tab.status)
+                }
+                "" -> {
+                    val modal=dock in listOf(Dock.Quick,Dock.More,Dock.Tabs,Dock.Address)
+                    val density=LocalDensity.current
+                    var dockPx by remember {mutableStateOf(0)}
+                    val expanded=!chat && dock!=Dock.Hidden && dock!=Dock.Idle
+                    val occupancy=if(chat || dock==Dock.Hidden) 0.dp else with(density){dockPx.toDp()}
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val viewportWidth=maxWidth
+                        val viewportHeight=maxHeight
+                        Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxWidth().weight(1f).padding(bottom=if(home && !chat)occupancy else 0.dp)) {
+                            if(!chat) {
+                                if(home) BrowserHome(favorites,groups,frequent,{visit(it)},
+                                    {filter=it;show("manage")},{action("manage")},{show("favorites")},
+                                    recent=if(historyLog.enabled && frequentVisible) historyLog.entries.toList() else emptyList(),
+                                    history={show("history")},settings={show("settings")},activate=::activate)
+                                else if(!tab.discarded) key(tab.id) {
+                                    val current=tab
+                                    AndroidView(factory={current.view},modifier=Modifier.fillMaxSize())
+                                    DisposableEffect(current) {
+                                        val view=current.view
+                                        val threshold=4*view.resources.displayMetrics.density
+                                        var anchor=view.scrollY
+                                        view.setOnScrollChangeListener { _,_,y,_,_ ->
+                                            current.viewportChanged()
+                                            if(current===tab && dock in listOf(Dock.Idle,Dock.Expanded,Dock.Hidden)) {
+                                                if(y-anchor>threshold) {dock=Dock.Hidden;anchor=y}
+                                                else if(anchor-y>threshold || (y==0 && anchor>0)) {dock=Dock.Idle;anchor=y}
+                                            }
+                                        }
+                                        var touchStart=0
+                                        var dragged=false
+                                        var initialY=0f
+                                        view.setOnTouchListener { _,event ->
+                                            when(event.actionMasked) {
+                                                android.view.MotionEvent.ACTION_DOWN -> {
+                                                    touchStart=view.scrollY
+                                                    initialY=event.y
+                                                    dragged=false
+                                                    if(dock==Dock.Expanded) dock=Dock.Idle
+                                                }
+                                                android.view.MotionEvent.ACTION_MOVE ->
+                                                    if(initialY-event.y>threshold) dragged=true
+                                                android.view.MotionEvent.ACTION_UP -> {
+                                                    if(current===tab && dragged && view.scrollY-touchStart>threshold)
+                                                        current.scrolledByUser()
+                                                    dragged=false
+                                                }
+                                                android.view.MotionEvent.ACTION_CANCEL -> dragged=false
+                                            }
+                                            false
+                                        }
+                                        onDispose {
+                                            current.suspendUi()
+                                            view.setOnScrollChangeListener(null as android.view.View.OnScrollChangeListener?)
+                                            view.setOnTouchListener(null)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        }
+                        val reserve=when {
+                            mode==ChatView.Panel -> maxOf(if(viewportHeight>=400.dp)80.dp else 8.dp,occupancy+8.dp)
+                            mode==ChatView.Bubble -> (if(expanded) occupancy else 0.dp)+6.dp
+                            else -> 0.dp
+                        }
+                        Box(Modifier.fillMaxSize().padding(bottom=reserve)) {
+                            if(!tab.sheet) ChatLayer(mode,session,scope,viewportWidth,viewportHeight,
+                                openTabs={dock=Dock.Tabs},hideBubble=modal || finding || tab.sheet ||
+                                    (mode==ChatView.Bubble && dock==Dock.Hidden)) {
+                                if(it==ChatView.Web) action("closeChat") else {mode=it;dismiss()}
+                            }
+                        }
+                        Box(Modifier.fillMaxSize().padding(bottom=if(chat)0.dp else occupancy)) {
+                            if(modal) {
+                                Box(Modifier.matchParentSize().background(Color(0x1A080710))
+                                    .clickable(indication=null,interactionSource=remember {
+                                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                                    }) {dismiss()})
+                                if(dock==Dock.Tabs) QuickTabSwitcher(tabs,tab,rows,grouped,sleeping,chatOpen,chat,::activate,::closeTab,::restore,::action)
+                                if(dock==Dock.Quick || dock==Dock.More)
+                                    BrowserMenu(dock==Dock.Quick,home,directOrigin(tab.origin)==tab.origin,
+                                        tab.origin in favorites,tabs.size>1 && !tab.busy,scripts,tab.demo,tab.article?.hasConfirmedUndo==true,mode,::action)
+                            }
+                        }
+                        if (!chat && !tab.sheet && dock == Dock.Address) key(tab.id, tab.slot) {
+                            val source = tab
+                            val sourceSlot = source.slot
+                            Box(Modifier.align(Alignment.BottomCenter)) {
+                                BrowserOmnibox(
+                                    address = source.address,
+                                    sources = {
+                                        // Only normal tabs are available on this baseline. Never map
+                                        // a future isolated profile into the normal session.
+                                        OmniSources(
+                                            OmniScope.Normal, tab.id,
+                                            tabs.filter { !it.demo && !it.discarded && it.ready &&
+                                                directOrigin(it.address) == it.origin }.map {
+                                                OmniTab(it.id, it.origin, it.title, it.selected, OmniScope.Normal, it.slot)
+                                            },
+                                            favorites.toList(),
+                                            if (historyLog.enabled) historyLog.entries.toList() else emptyList(),
+                                            historyLog.enabled
+                                        )
+                                    },
+                                    options = options,
+                                    networkReady = networkReady && !source.demo,
+                                    choose = { choice ->
+                                        if (tab !== source || source.slot != sourceSlot || source !in tabs ||
+                                            source.discarded || source.busy || dock != Dock.Address ||
+                                            page.isNotEmpty() || !hasWindowFocus()) false
+                                        else when (choice) {
+                                            is OmniChoice.Open -> visit(choice.url)
+                                            is OmniChoice.Search -> visit(choice.engine.search(choice.query))
+                                            is OmniChoice.Switch -> {
+                                                val target = tabs.firstOrNull {
+                                                    it !== source && it.id == choice.id && it.origin == choice.origin &&
+                                                        choice.surface === it.slot &&
+                                                        it.ready && !it.demo && !it.discarded &&
+                                                        directOrigin(it.address) == choice.origin
+                                                }
+                                                if (target == null) false else {
+                                                    activate(target)
+                                                    tab === target
+                                                }
+                                            }
+                                        }
+                                    },
+                                    dismiss = ::dismiss,
+                                    dockHeight = { dockPx = it }
+                                )
+                            }
+                        } else if(!chat && !tab.sheet) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {dockPx=it.height}) {
+                            BrowserDock(dock,if(home)"" else tab.origin,tab.address,tabs.size+sleeping.size+(if(chatOpen)1 else 0),
+                            tab.back && !tab.busy,tab.forward && !tab.busy,tabs.size<8 && !tab.busy,{visit(it)},mode==ChatView.Bubble,::action)
+                        }
+                        if(finding && !home && !chat && !tab.sheet && !tab.discarded && tab.ready) {
+                            Box(Modifier.align(Alignment.BottomCenter)) { PageFind(tab) {finding=false} }
+                        }
+                        if(!chat && tab.sheet) key(tab.id,tab.slot) {
+                            ArticleSheet(tab,defaults,session,account,plan,selected={candidate ->
+                                tab===candidate && !chat && page.isEmpty() && !dataOpen && !settings && hasWindowFocus()
+                            }) {
+                                tab.sheet=false
+                                show("model")
+                            }
+                        }
+                    }
+                }
+                else -> ScreenPage(preferenceItems.firstOrNull {it.first==page}?.third ?: "Einstellungen",::leavePage) {
+                    when(page) {
+                        "tabs" -> {
+                            PreferenceSwitch("Schnellansicht nach Domain gruppieren",grouped) {
+                                grouped=it;prefs.edit().putBoolean("grouped",it).apply()
+                            }
+                            MenuRow("tabs","Tabs verwalten") {action("manage")}
+                            LedgerControls(storage,TabLayout.snapshot(rows,sort,manualOrder),sleeping,::adopt)
+                            LayoutCopy(TabLayout.snapshot(rows,sort,manualOrder),32-sleeping.size) { saved ->
+                                if(saved.isNotEmpty() && saved.size<=32-sleeping.size) {
+                                    saved.forEach {ledger.appendSleeping(it)}
+                                    refreshSleeping()
+                                    action("manage")
+                                }
+                            }
+                            HorizontalDivider()
+                            Text("Separate Kopie ohne Gruppen und Pins",style=MaterialTheme.typography.titleMedium)
+                            SavedTabs(SavedItems.origins(tabs.map {it.origin}),tabs.size<8 && networkReady) {visit(it,true)}
+                        }
+                        "history" -> {
+                            PreferenceSwitch("Verlauf dieser Sitzung",historyLog.enabled) {historyLog.enabled=it}
+                            FavoriteControls(applicationContext,historyLog.entries,Favorites.history) {origin->
+                                ledger.forgetOrigin(origin)
+                                tabs.filter {it.origin==origin}.forEach {it.visits=0L;it.selected=0L}
+                            }
+                            MenuRow("close","Aufnahme stoppen und Sitzung leeren") {confirmClear=true}
+                            historyLog.entries.toList().forEach {url-> MenuRow("history",url){visit(url,!home)}}
+                        }
+                        "favorites" -> {
+                            FavoriteControls(applicationContext,favorites)
+                            favorites.toList().forEach {url->
+                                Row(verticalAlignment=Alignment.CenterVertically) {
+                                    TextButton({visit(url,!home)},Modifier.weight(1f)){Text(url)}
+                                    ActionIcon("close","Aus Sitzung entfernen") {favorites.remove(url)}
+                                }
+                            }
+                        }
+                        "home" -> {
+                            OmniboxSettings(options)
+                            PreferenceSwitch("Im Vollbild starten",immersive) {
+                                immersive=it
+                                options.edit().putBoolean(START_IMMERSIVE,it).apply()
+                                androidFullscreen(window,it)
+                            }
+                            Text("Neue Tabs starten mit einer leeren Adresse. Favoriten und offene Gruppen erscheinen, sobald sie vorhanden sind.")
+                            PreferenceSwitch("Häufige und zuletzt besuchte Seiten auf der Startseite zeigen",frequentVisible) {
+                                frequentVisible=it;prefs.edit().putBoolean("frequent",it).apply()
+                            }
+                            Text("Besuche werden nur bei aktivierter Verlaufsaufnahme gezählt.")
+                            MenuRow("history","Verlauf") {show("history")}
+                        }
+                        "permissions" -> {
+                            Text("Kamera, Mikrofon und Standort werden nicht freigegeben. Die Website erhält keine automatische Berechtigung.")
+                            MenuRow("settings","Standortentscheidung einer Website zurücksetzen") {dataOpen=true}
+                            Text("Einzelregeln für JavaScript, Cookies, Zwischenablage, Benachrichtigungen, Dateien und Downloads sind nicht verfügbar.")
+                        }
+                        "routes" -> {
+                            Text("Browser · direkt über System-WebView")
+                            Text("Seitenübersetzung · Nach deiner Freigabe gehen bis zu acht Anfragen an die OpenAI API. Dazu können bereits geladene Texte außerhalb des Bildschirms gehören. Die Website sieht die eingefügten Übersetzungen.")
+                            Text("Chat und Textübersetzung · direkter API-Aufruf nach Freigabe. Keine Harw-Kopplung.")
+                            Text("Weitere Schutzprofile sind bis zum Nachweis von Speichertrennung und Netzwerkweg gesperrt.")
+                            listOf(Capability.TOR,Capability.VPN,Capability.PRIVATE).forEach {BlockedFeature(it)}
+                        }
+                        "memory" -> {
+                            TermNotebook(applicationContext)
+                            Text("Automatische Werkzuordnung und Übernahme in Übersetzungen benötigen bestätigte Werk- und Leserechte.")
+                        }
+                        "privacy" -> {
+                            Text("System-WebView · HTTPS · JavaScript im aktuellen Tab "+if(tab.scripts)"an" else "aus")
+                            Text(startup.status.message)
+                            if(startup.canRetry && !networkReady && tabs.size==1 && home && !tab.busy) {
+                                MenuRow("refresh","Worker-Schutz erneut einrichten") {
+                                    networkReady=startup.retry()==WorkerStartup.Status.INSTALLED
+                                    val old=tab
+                                    dispatch.invalidate()
+                                    tab=Tab(this@MainActivity,false,networkReady,scripts,historyLog)
+                                    tabs[0]=tab
+                                    old.dispose()
+                                }
+                            }
+                            MenuRow("plus","Leeren Tab ohne JavaScript öffnen",tabs.size<8 && !tab.busy && networkReady) {
+                                open(false,disableScripts=true)
+                                page=""
+                                stack.clear()
+                                if(chat) mode=ChatView.Bubble
+                                dock=Dock.Expanded
+                            }
+                            Text("Dieser Tab verwendet keine Seitenskripte und keine Artikelübersetzung. Website-Daten bleiben mit anderen normalen Tabs geteilt.")
+                            PreferenceSwitch("JavaScript für neue Tabs",scripts) {
+                                scripts=it;options.edit().putBoolean("scripts",it).apply()
+                            }
+                            Text("Bestehende Tabs bleiben unverändert. Direkte Onion-Ziele gesperrt. Kein vollständiger DNS-Schutz.")
+                            MenuRow("settings","Cookies und Website-Daten") {dataOpen=true}
+                            listOf(Capability.TOR,Capability.VPN,Capability.PRIVATE).forEach {BlockedFeature(it)}
+                        }
+                        "sdk" -> {
+                            Row(verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                Image(androidx.compose.ui.res.painterResource(R.drawable.harw_globe_lion),
+                                    contentDescription=null,modifier=Modifier.size(48.dp))
+                                Text("HarwBrowse 0.1 Beta",style=MaterialTheme.typography.titleMedium)
+                            }
+                            DisposableEffect(Unit) {
+                                val visible = { page=="sdk" && !dataOpen && !settings && !tab.sheet }
+                                statusScreen = visible
+                                onDispose {
+                                    if (statusScreen === visible) {
+                                        statusScreen = null
+                                        binderStatus?.close()
+                                        restoredStatus.detach()
+                                    }
+                                }
+                            }
+                            val access = restoredStatus.active
+                            if (access == null) {
+                                Text("Keine aktive Freigabe für einen wiederhergestellten Harw-Auftrag.")
+                                BlockedFeature(Capability.JOBS)
+                            } else {
+                                RestoredJobPanel(restoredStatus, access)
+                            }
+                            Text("Eine Statusfreigabe verbindet weder den Chat noch die Seitenübersetzung.")
+                        }
+                        "login" -> BlockedFeature(Capability.LOGIN)
+                        "extensions" -> BlockedFeature(Capability.EXTENSIONS)
+                        "model" -> {
+                            TranslationAccountSettings(account)
+                            if(account.provider==TranslationProvider.OpenAiApi) {
+                                DirectPreferences(defaults,session)
+                                DirectProfileActions(applicationContext,defaults)
+                                PageProviderSettings(defaults,window)
+                            }
+                            Text("Wähle auf der geöffneten Website „Seite übersetzen“. Jede Seite braucht deine Freigabe.")
+                            Text("Geschützte Inhalte und werkübergreifende Glossare werden nicht unterstützt.")
+                            if(BuildConfig.DEBUG) {
+                                MenuRow("edit","Beispielmodell") {settings=true}
+                                MenuRow("browser","Lokales Beispiel öffnen",scripts && tabs.size<8 && !tab.busy) {
+                                    open(true);mode=ChatView.Web;page="";stack.clear();dock=Dock.Expanded
+                                }
+                            }
+                        }
+                        "chat" -> {ChatApi(session);MenuRow("chat","Chat öffnen") {action("chat")}}
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        binderPage?.revoke()
+        restoredStatus.detach()
+        chatSession.invalidateDirect()
+        chatSession.detachEnrolled()
+        tabs.forEach { it.suspendUi() }
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        statusScreen = null
+        restoredStatus.detach()
+        super.onDestroy()
+        tabs.forEach { it.dispose() }
+    }
+}

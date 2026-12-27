@@ -1,0 +1,142 @@
+package dev.harwbrowse
+
+import android.webkit.CookieManager
+import androidx.webkit.WebViewFeature
+import androidx.compose.runtime.*
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+
+// WebView data is profile-wide. Share operation state across Activity recreation,
+// without retaining any Activity, site name, cookie contents or WebView instance.
+internal class WebData {
+    private companion object {
+        val clearer = PrivacyDataClearer()
+        val pendingState = mutableStateOf<Erase?>(null)
+        val resultState = mutableStateOf("")
+        val presentState = mutableStateOf<Boolean?>(null)
+    }
+    private val cookies get()=CookieManager.getInstance()
+    var permitted by mutableStateOf<Boolean?>(null)
+        private set
+    var requested by mutableStateOf<Boolean?>(null)
+        private set
+    var present by presentState
+        private set
+    var supported by mutableStateOf(false)
+        private set
+    var pending by pendingState
+        private set
+    var result by resultState
+        private set
+
+    fun refresh() {
+        permitted=runCatching { cookies.acceptCookie() }.getOrNull()
+        present=runCatching { cookies.hasCookies() }.getOrNull()
+        supported=runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA) }.getOrDefault(false)
+    }
+    fun setPolicy(value:Boolean) {
+        if(pending!=null) return
+        requested=value
+        val ok=runCatching { cookies.setAcceptCookie(value) }.isSuccess
+        refresh()
+        result=if(ok && permitted==value) "Cookie-Einstellung bestätigt" else "Änderung nicht bestätigt"
+    }
+    fun erase(kind: Erase) = erase(EraseRequest(kind))
+
+    fun erase(request: EraseRequest) {
+        if (pending != null) return
+        refresh()
+        val kind = request.kind
+        if ((kind == Erase.Sites || kind == Erase.Domain) && !supported) {
+            result = "Nicht unterstützt"
+            return
+        }
+        pending = kind
+        result = "Anfrage läuft …"
+        clearer.erase(request) report@{ outcome ->
+            if (outcome == ClearResult.WAITING) {
+                result = "WebView hat die Löschung noch nicht bestätigt. Du kannst diesen Dialog schließen. " +
+                    "Bis zur Rückmeldung bleiben weitere Änderungen gesperrt. Bleibt sie aus, prüfe den Status nach einem vollständigen App-Neustart."
+                return@report
+            }
+            refresh()
+            pending = null
+            result = when {
+                outcome == ClearResult.UNSUPPORTED -> "Nicht unterstützt"
+                outcome == ClearResult.UNCONFIRMED && kind == Erase.Location ->
+                    "Standortentscheidung nicht bestätigt. Der Standort bleibt im Browser gesperrt."
+                outcome == ClearResult.UNCONFIRMED -> "Änderung nicht bestätigt · ggf. teilweise"
+                kind == Erase.Location -> "WebView meldet keine Standortfreigabe für diese Adresse."
+                kind == Erase.Domain -> "WebView meldet Abschluss für die Website. Einzelne Daten sind nicht überprüfbar."
+                present == null -> "Rückmeldung erhalten · Cookie-Status unbekannt"
+                present == true -> "Teilweise · Cookies vorhanden oder neu gesetzt"
+                kind == Erase.Cookies -> "Aktuell keine Cookies gemeldet"
+                else -> "WebView meldet Abschluss · keine Cookies gemeldet. Sonstige Daten nicht einzeln prüfbar."
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WebDataDialog(state:WebData,close:()->Unit) {
+    var confirm by remember { mutableStateOf<EraseRequest?>(null) }
+    var host by remember { mutableStateOf("") }
+    val site = PrivacySite.parse(host)
+    LaunchedEffect(state) { state.refresh() }
+    val scroll = rememberScrollState()
+    val request = confirm
+    if (request != null) {
+        // Show only the frozen target. Cancel returns to the same input and scroll offset.
+        val cancel = { confirm = null }
+        AlertDialog(onDismissRequest=cancel, title={ Text(request.kind.label+"?") },
+            text={ Text(request.confirmation(), Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton={ TextButton({
+                if (confirm === request && state.pending == null) {
+                    confirm = null
+                    host = ""
+                    state.erase(request)
+                }
+            }, enabled=state.pending==null) {
+                Text(if(request.kind==Erase.Location) "Zurücksetzen" else "Jetzt löschen")
+            } },
+            dismissButton={ TextButton(cancel) { Text("Abbrechen") } })
+        return
+    }
+    fun label(value:Boolean?)=when(value) { true->"an"; false->"aus"; null->"unbekannt" }
+    AlertDialog(onDismissRequest=close,title={Text("WebView-Daten")},
+        text={Column(Modifier.verticalScroll(scroll)) {
+            Text("Alle WebView-Tabs · normales Profil. Drittanbieter-Cookies bleiben je Tab gesperrt.")
+            Text("Cookies zulassen · wirksam ${label(state.permitted)}")
+            state.requested?.let { Text("Zuletzt angefordert · ${label(it)}") }
+            Switch(state.permitted==true,state::setPolicy,enabled=state.permitted!=null && state.pending==null)
+            Text("Gilt für die laufende App. Ausschalten löscht keine vorhandenen Cookies.")
+            Text(when(state.present) {true->"Cookies vorhanden";false->"Keine Cookies gemeldet";null->"Bestand unbekannt"})
+            TextButton(state::refresh) { Text("Status aktualisieren") }
+            Erase.entries.filterNot { it.scoped }.forEach { kind ->
+                TextButton({confirm=EraseRequest(kind)},enabled=state.pending==null && (kind==Erase.Cookies || state.supported)) {
+                    Text(kind.label)
+                }
+            }
+            if(!state.supported) Text("Umfassende Löschung auf dieser WebView nicht bestätigt.")
+            Text("Einzelne Website", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                // An oversized paste must never leave the previous deletion target armed.
+                value = host, onValueChange = { host = if (it.length <= 259) it else "" },
+                singleLine = true, enabled = state.pending == null,
+                label = { Text("Host, z. B. shop.example") },
+                isError = host.isNotEmpty() && site == null
+            )
+            if (host.isNotEmpty() && site == null) Text("Nur Domain und ggf. Port, ohne Pfad oder Zugangsdaten.")
+            Erase.entries.filter { it.scoped }.forEach { kind ->
+                TextButton(
+                    onClick = { if (site != null) confirm = EraseRequest(kind, site) },
+                    enabled = state.pending == null && site != null && (kind == Erase.Location || state.supported)
+                ) { Text(kind.label) }
+            }
+            Text(state.result)
+            Text("Offene Seiten können erneut Daten anlegen. Verlauf, Favoriten, Entwürfe und gespeicherte Tabs bleiben separat.")
+        }},confirmButton={TextButton(close) {Text("Fertig")}})
+}

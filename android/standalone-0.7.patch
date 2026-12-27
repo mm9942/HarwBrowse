@@ -1,0 +1,119 @@
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -1,34 +1,9 @@
+-import java.security.MessageDigest
+ plugins {
+     id("com.android.application") version "8.7.3"
+     id("org.jetbrains.kotlin.android") version "2.0.21"
+     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
+ }
+-val sdkPath = providers.gradleProperty("harwInputs").orNull
+-val inputs = sdkPath?.let { file(it) }
+-if (inputs != null) {
+-    fun verify(path:String,expected:String) {
+-        val data=inputs.resolve(path).readBytes()
+-        val actual=MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+-        check(actual==expected) { "Unverified Harw input: $path" }
+-    }
+-    verify("sdk-kotlin.jar","e8055a2de282a8d7fc22faca3fdd83e5c476673a9c6af2815df6fe22b22f93a2")
+-    verify("java/harw_app_adapter_ffi.kt","1d1483cdbe39d2fc0fcb381e416d0da8888f38ce4b735031aa34040cb5a162e1")
+-    verify("jni/arm64-v8a/libharw_app_adapter_ffi.so","0cd0f7657b64c6c00a59e06ab6725c1373658eafb8a9e08d5dfcfe5cf4ab418d")
+-    verify("jna-5.17.0.aar","4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38")
+-}
+ android {
+-    if (inputs!=null) {
+-        defaultConfig.ndk.abiFilters.add("arm64-v8a")
+-        sourceSets.getByName("main").apply {
+-            java.srcDir("../optional-adapter")
+-            jniLibs.srcDir(inputs.resolve("jni"))
+-            assets.srcDir(inputs.resolve("assets"))
+-        }
+-        packaging.jniLibs.keepDebugSymbols.add("**/*.so")
+-    } else {
+-        sourceSets.getByName("main").java.srcDir("src/noSdk/java")
+-    }
+     namespace = "dev.harwbrowse"
+     compileSdk = 35
+     defaultConfig {
+@@ -47,7 +22,6 @@
+     kotlinOptions { jvmTarget = "17" }
+ }
+ dependencies {
+-    if(inputs!=null) implementation(files(inputs.resolve("jna-5.17.0.aar"),inputs.resolve("sdk-kotlin.jar")))
+     implementation("androidx.webkit:webkit:1.13.0")
+     testImplementation("org.robolectric:robolectric:4.14.1")
+     testImplementation("androidx.compose.ui:ui-test-junit4")
+--- a/android/app/src/main/java/dev/harwbrowse/ChatLayer.kt
++++ b/android/app/src/main/java/dev/harwbrowse/ChatLayer.kt
+@@ -45,13 +45,11 @@
+         var rect by remember(w,h,density) {
+             mutableStateOf(Rect(0f,0f,minOf(w,maxOf(mw,w*0.85f)),minOf(h,maxOf(mh,h*0.67f))))
+         }
+-        var touched by remember(w,h) { mutableStateOf<Pair<Int,Int>?>(null) }
+         fun Modifier.drag(x:Int,y:Int) = pointerInput(w,h,x,y) {
+             var start = rect
+             var dx = 0f
+             var dy = 0f
+-            detectDragGestures(onDragStart={ start=rect; dx=0f; dy=0f; touched=x to y },
+-                onDragEnd={touched=null},onDragCancel={touched=null}) { event, delta ->
++            detectDragGestures(onDragStart={ start=rect; dx=0f; dy=0f }) { event, delta ->
+                 event.consume()
+                 dx += delta.x
+                 dy += delta.y
+@@ -67,7 +65,7 @@
+             }
+             else -> Surface(Modifier.offset { IntOffset(rect.left.roundToInt(),rect.top.roundToInt()) }
+                 .size(with(density){rect.width.toDp()},with(density){rect.height.toDp()})
+-                .border(1.dp,MaterialTheme.colorScheme.outlineVariant,RoundedCornerShape(18.dp)),
++                .border(1.dp,MaterialTheme.colorScheme.primary,RoundedCornerShape(18.dp)),
+                 shape=RoundedCornerShape(18.dp),shadowElevation=8.dp) {
+                 Box(Modifier.fillMaxSize()) {
+                     Column(Modifier.padding(16.dp)) {
+@@ -92,17 +90,7 @@
+                             y==0 -> Modifier.fillMaxHeight().padding(vertical=20.dp).width(16.dp)
+                             else -> Modifier.size(20.dp)
+                         }
+-                        Box(Modifier.align(align).then(size).drag(x,y)) {
+-                            if (touched==(x to y)) {
+-                                val marker=when {
+-                                    x==0 -> Modifier.fillMaxWidth().height(3.dp)
+-                                    y==0 -> Modifier.fillMaxHeight().width(3.dp)
+-                                    else -> Modifier.size(12.dp)
+-                                }
+-                                Box(Modifier.align(Alignment.Center).then(marker)
+-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha=0.55f),RoundedCornerShape(12.dp)))
+-                            }
+-                        }
++                        Box(Modifier.align(align).then(size).drag(x,y))
+                     }
+                 }
+             }
+--- a/android/app/src/main/java/dev/harwbrowse/BrowserPolicy.kt
++++ b/android/app/src/main/java/dev/harwbrowse/BrowserPolicy.kt
+@@ -22,6 +22,7 @@
+ 
+ internal enum class Capability(val label: String, val reason: String) {
+     JOBS("Buch- und Kapitelaufträge", "Harw Jobs, geschützte Speicherung und Freigaben fehlen"),
++    PREVIEW("Harw AppAdapter", "Native Android-Bibliothek nicht verifiziert"),
+     TOR("Tor und .onion", "Kein geprüfter Browser-Netzweg"),
+     VPN("Harw-VPN", "Keine bestätigte VPN-Kopplung"),
+     PRIVATE("Private Profile", "Keine getrennten Speicherbereiche"),
+@@ -47,7 +48,6 @@
+                 Text("Speichern und Leeren über Home. Keine Löschung von WebView-Daten.")
+                 Text("Direkte Onion-Ziele gesperrt. Kein vollständiger DNS-Schutz. Keine anonymen Sitzungen.")
+                 TextButton(models) { Text("Übersetzungsmodell") }
+-                AdapterStatus()
+                 Capability.entries.forEach {
+                     Text(it.label, style = MaterialTheme.typography.titleSmall)
+                     Text("Nicht verfügbar · ${it.reason}", style = MaterialTheme.typography.bodySmall)
+--- a/android/app/src/test/java/dev/harwbrowse/EntryTest.kt
++++ b/android/app/src/test/java/dev/harwbrowse/EntryTest.kt
+@@ -60,7 +60,7 @@
+         click("UIA")
+         click("Entwurf")
+         ui.onNodeWithText("Chat-Entwurf").assertExists()
+-        ui.onNodeWithText("Chat-Entwurf").assertIsDisplayed()
++        ui.onNodeWithText("Ersetzen").assertIsNotEnabled()
+     }
+ 
+     @Test fun settingsAreReachableAndIndependent() {

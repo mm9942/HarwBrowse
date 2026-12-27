@@ -1,0 +1,9 @@
+[workspace]
+[package]
+name = "harwbrowse-job-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+harw-app-adapter = { git = "https://github.com/mm9942/Harwness.git", rev = "36b4eb31b8104a763b8a7a1ba20c1f9d9de89552" }
