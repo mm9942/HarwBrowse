@@ -12,3 +12,9 @@ This public source snapshot consolidates the implemented Browser code; the previ
 
 No live provider call, device installation or native peer acceptance claimed here. The signed Beta 6 candidate was built and delivered to its tester; final production acceptance is still open. The final draft is intended as the first merge to main once evidence closes the gates.
 
+
+## Public Beta 7: direct OSS account route
+
+The public source now activates the app's own local OAuth registration using the documented free open-source flow, external Custom Tabs and exact stable host ID. A verified credential and current model catalog project an expiry-bound plan capability. The separate native page preview and consent, source eligibility, bounded content and in-place apply/undo gates are unchanged. Sign-in itself does not send a page or establish a translation grant.
+
+At `b2c9a3641e963ac6e08b6f6c60c9937e41b2bce5`, 26 targeted account/OAuth tests passed (10 provider, 4 registered-native identity transaction, 12 account UI contract). Signed release assembled in 60 seconds, exit 0. Package `dev.harwbrowse`, versionCode 17, `0.1-beta.7`, 21,163,729 bytes; SHA-256 `8caba2145a57d51bcda030c7749c44746492b78f9037f78271a893a8224096ed`. APK v2 signature and alignment verified, same pinned Beta 6 certificate, non-debuggable; no real user OAuth grant or inference call performed during verification. Actual Android account linking, model discovery, eligible page translation and independent Harw owner registration remain device acceptance gates.
