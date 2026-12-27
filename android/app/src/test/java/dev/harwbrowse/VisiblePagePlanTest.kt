@@ -41,6 +41,25 @@ class VisiblePagePlanTest {
         }
     }
 
+    @Test fun foregroundIrMixesRolesWithoutPersistentMemoryAccess() {
+        val base=permit().initial
+        val g=base.copy(route=base.route.copy(destination=base.route.destination.copy(route=HARW_LOCAL_ROUTE)))
+        val segments=listOf(Segment("ホーム",Semantic.Navigation),Segment("物語",Semantic.Heading),Segment("朝です。",Semantic.Prose))
+        val scope=pageScope(g,segments)
+        check(scope.binding.scope.kind==ScopeStore.Kind.ForegroundPage && scope.binding.scope.id==g.navigation)
+        val memory=ScopeStore()
+        check(memory.correct(scope,0,"term","value")==null && memory.read(scope,"term").value==null)
+        check(runCatching{pageScope(base,segments)}.isFailure)
+    }
+
+    @Test fun quickMenuReloadStaysAtBottomForNormalAndPrivateTabs() {
+        for(privateMode in listOf(false,true)) {
+            val items=quickMenuItems(false,true,false,false,false,ChatView.Web,privateMode)
+            check(items.last().third=="reload" && items.count{it.third=="reload"}==1)
+            check(quickMenuItems(true,false,false,false,false,ChatView.Web,privateMode).none{it.third=="reload"})
+        }
+    }
+
     @Test fun panelAndRoundingNeverEnlargeTheViewport() {
         val frame=PageWindow(0,100,400,900,0,20,550)
         check(frame.bounds()?.heightPermille==490)
@@ -77,7 +96,8 @@ class VisiblePagePlanTest {
         val js=WorldCode.bootstrap
         check("frame()!==viewport" in js && "b.top<0" in js && "b.bottom>Math.min" in js)
         check("doc.elementFromPoint(x,y)!==p" in js)
-        check("form,input,select" in js && "if (bound!==0)" in js)
+        check("form,input,textarea,select" in js && "if (bound!==0)" in js)
+        check("doc.activeElement?.closest" in js && "!ceiling && doc.querySelector" in js)
         check("group.id>plan.anchor" in js)
     }
 }

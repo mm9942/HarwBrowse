@@ -55,6 +55,16 @@ class SiteCredentialBrokerTest {
         assertNull(enabled)
     }
 
+    @Test fun lostRendererRetiresCredentialAuthorityWithoutCallingDeadPlatform() {
+        broker.commit(page)
+        val pending=broker.prompt(PASSKEY)!!
+        throwsOnReset=true
+        broker.rendererGone()
+        assertNull(broker.active)
+        assertEquals(EXPIRED,broker.respond(pending,true))
+        assertNull(broker.close())
+    }
+
     @Test fun originUsesAuthorityOnly() {
         assertEquals(site, credentialOrigin("HTTPS://SHOP.EXAMPLE:443/a?secret#fragment"))
         assertEquals("$site:8443", credentialOrigin("$site:8443/path"))

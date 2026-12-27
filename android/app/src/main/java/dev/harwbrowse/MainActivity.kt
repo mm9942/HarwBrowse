@@ -68,6 +68,8 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     private var closed = false
     var discarded by mutableStateOf(false)
         private set
+    var rendererFailed by mutableStateOf(false)
+        private set
     var article by mutableStateOf<IsolatedWorldArticleBridge?>(null)
         private set
     var permission by mutableStateOf<ArticleApproval?>(null)
@@ -402,6 +404,13 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                 origin = "Zertifikatsfehler"
             }
 
+            override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean {
+                // Android explicitly requires disposing this unusable WebView.
+                // Returning false would allow the renderer crash to kill the app.
+                rendererGone(v)
+                return true
+            }
+
             override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) {
                 if(!revoke()) {
                     v.stopLoading()
@@ -557,7 +566,8 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     override fun next() = move(1)
     override fun reload() {
         if(!demo) {
-            runtime.run(WebRuntime.Action.RELOAD,address)
+            if(!runtime.run(WebRuntime.Action.RELOAD,address))
+                Toast.makeText(context,"Website konnte nicht neu geladen werden.",Toast.LENGTH_SHORT).show()
             return
         }
         if (!revoke()) return
@@ -624,6 +634,23 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         view.evaluateJavascript(
             "window.result=null;$operation.then(x=>window.result=x,()=>window.result='error');void 0"
         ) { poll(60) }
+    }
+
+    private fun rendererGone(v:WebView) {
+        if(closed || v!==view) return
+        closed=true;rendererFailed=true;discarded=true;failed=true;ready=false;busy=false
+        origin="WebView beendet";committedUrl=null
+        document.close()
+        searchHost.rendererGone()
+        view.credentials.rendererGone()
+        runCatching {retireStandby()}
+        runCatching {dropArticle()}
+        runCatching {editor?.cancelRestore();editor?.revoke()};editor=null
+        // Do not call stopLoading, reload, or evaluateJavascript on a dead renderer.
+        runCatching {(v.parent as? android.view.ViewGroup)?.removeView(v)}
+        runCatching {v.destroy()}
+        runCatching {privateProfile?.retire()}
+        Toast.makeText(context,"WebView wurde beendet. Die App bleibt geöffnet; öffne die Seite erneut.",Toast.LENGTH_LONG).show()
     }
 
     fun dispose() {
@@ -1082,7 +1109,21 @@ class MainActivity : ComponentActivity() {
                     if(tab.isPrivate) Toast.makeText(this,"Der Chat gehört zum normalen Profil. Wechsle zuerst in einen normalen Tab.",Toast.LENGTH_SHORT).show()
                     else {chatOpen=true;mode=ChatView.Full;page="";stack.clear();dock=Dock.Idle}
                 }
-                "reload" -> {if(!tab.busy)tab.reload();dismiss()}
+                "reload" -> {
+                    if(tab.rendererFailed) {
+                        val old=tab
+                        val replacement=createBrowserTab(false,old.scripts,old.isPrivate)
+                        val index=tabs.indexOf(old)
+                        if(replacement!=null && index>=0 && replacement.tryNavigate(old.address)) {
+                            tabs[index]=replacement;tab=replacement
+                            manualOrder=manualOrder.map {if(it==old.id) replacement.id else it}
+                        } else {
+                            replacement?.dispose()
+                            Toast.makeText(this,"Website konnte nicht neu geöffnet werden.",Toast.LENGTH_SHORT).show()
+                        }
+                    } else if(!tab.busy)tab.reload()
+                    dismiss()
+                }
                 "close" -> {closeTab(tab);dock=Dock.Expanded}
                 "star" -> {
                     val url=tab.origin
@@ -1092,7 +1133,7 @@ class MainActivity : ComponentActivity() {
                 else -> show(name)
             }
         }
-        val discarded = tabs.filter { it.discarded }
+        val discarded = tabs.filter { it.discarded && !it.rendererFailed }
         LaunchedEffect(discarded) {
             discarded.forEach { item ->
                 if(tabs.remove(item)) {
@@ -1109,7 +1150,10 @@ class MainActivity : ComponentActivity() {
             text={Text("${historyLog.entries.size} Adressen und Aufrufzahlen werden entfernt. Die Aufnahme endet. Die Geräteliste bleibt erhalten.")},
             confirmButton={TextButton({historyLog.clear();ledger.clearHistory();tabs.forEach {it.visits=0L;it.selected=0L};selectionCounter=0;confirmClear=false}) {Text("Löschen")}},
             dismissButton={TextButton({confirmClear=false}) {Text("Abbrechen")}})
-        if(dataOpen) {
+        LaunchedEffect(tab.rendererFailed) {
+            if(tab.rendererFailed) {dataOpen=false;settings=false;finding=false;dismiss()}
+        }
+        if(dataOpen && !tab.rendererFailed && (!tab.isPrivate || tab.privateData!=null)) {
             val scopedData=tab.privateData ?: webData
             key(scopedData) {WebDataDialog(scopedData){dataOpen=false}}
         }
@@ -1199,6 +1243,14 @@ class MainActivity : ComponentActivity() {
                                     {filter=it;show("manage")},{action("manage")},{show("favorites")},
                                     recent=if(historyLog.enabled && frequentVisible) historyLog.entries.toList() else emptyList(),
                                     history={show("history")},settings={show("settings")},activate=::activate)
+                                else if(tab.rendererFailed) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                                    Column(Modifier.padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                                        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                                        Text("Website wurde beendet",style=MaterialTheme.typography.titleLarge)
+                                        Text("Deine Tabs bleiben erhalten. Öffne diese Website mit einer neuen Verbindung.")
+                                        Button({action("reload")}) {Text("Website neu öffnen")}
+                                    }
+                                }
                                 else if(!tab.discarded) key(tab.id) {
                                     val current=tab
                                     AndroidView(factory={current.view},modifier=Modifier.fillMaxSize())
@@ -1236,9 +1288,11 @@ class MainActivity : ComponentActivity() {
                                             false
                                         }
                                         onDispose {
-                                            current.suspendUi()
-                                            view.setOnScrollChangeListener(null as android.view.View.OnScrollChangeListener?)
-                                            view.setOnTouchListener(null)
+                                            if(!current.discarded) {
+                                                current.suspendUi()
+                                                view.setOnScrollChangeListener(null as android.view.View.OnScrollChangeListener?)
+                                                view.setOnTouchListener(null)
+                                            }
                                         }
                                     }
                                 }

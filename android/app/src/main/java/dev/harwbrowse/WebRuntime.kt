@@ -42,16 +42,18 @@ internal class WebRuntime(
         return history.getItemAtIndex(index)?.url?.takeIf { allowsNavigation(false, it) }
     }
 
-    fun run(action: Action, expectedAddress: String): Boolean {
+    fun run(action: Action, expectedAddress: String): Boolean = try {
+        runGuarded(action,expectedAddress)
+    } catch (_: RuntimeException) {
+        false // Preparation and native command both fail closed; no replay.
+    }
+
+    private fun runGuarded(action:Action,expectedAddress:String):Boolean {
         val url = target(action, expectedAddress) ?: return false
         if (!revoke() || target(action, expectedAddress) != url) return false
         beforeLoad(if (action == Action.RELOAD) null else url)
         if (target(action, expectedAddress) != url) return false
-        return try {
-            if (action == Action.RELOAD) view.reload() else view.goBackOrForward(action.offset)
-            true
-        } catch (_: RuntimeException) {
-            false // No loadUrl fallback, no repeat.
-        }
+        if (action == Action.RELOAD) view.reload() else view.goBackOrForward(action.offset)
+        return true
     }
 }

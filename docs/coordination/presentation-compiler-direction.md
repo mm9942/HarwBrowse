@@ -42,3 +42,13 @@ Synthetische HTML-Fixture mit zwei geschützten Links (/map und /notes), deren L
 - planning/scoped-memory: Kontext-/Speicher-/Routing-Verträge und fachliche Trennung. Owner Memory.
 Alle arbeiten auf dem initialen gemeinsamen Seed 00345e5317c71f993a8c95e55d75e0892a01e704 und lesen dieses Zusatzdokument von main. Eigene Branches und lokale Arbeitsbereiche, konkrete Vertragsabstimmung über die autorisierten Codex-Sessions. Keine Merge-/Veröffentlichung, keine Änderungen an Harwness dev, keine echte Provider-Inferenz bis spezifisch freigegeben.
 
+
+## Implementierungsstand Beta 17
+
+Der gemeinsame Live-Dialekt ist jetzt in Harwness PR #242
+`15e1a82364431fbfd01290e8896930c994eb1c5c` implementiert und über die native
+Provider-SDK-Schnittstelle mit HarwBrowse verbunden. Die Browser-IR entsteht
+vor der Übersetzung aus den tatsächlich gerenderten, zulässigen sichtbaren
+DOM-Text-Slots. Rust kompiliert den strukturierten Modellwert zum typisierten
+Patch; der WebView-Adapter übernimmt ausschließlich die bestätigten
+CharacterData-Änderungen. Siehe [SDK-Vertrag](../integration/common-harw-provider-sdk.md#native-live-renderer-ir-beta-17).

@@ -276,7 +276,7 @@ internal class IsolatedWorldArticleBridge private constructor(
         if(state!=WorldState.Ready || planBounds!=null || !foregroundLiteralRoute(current()?.route?.destination?.route))
             return done(WorldState.Stale)
         planBounds=bounds
-        readVisible(0,8,done)
+        readVisible(0,16,done)
     }
 
     fun capture(ordinal: Int, count: Int = 1, done: (WorldState) -> Unit) {
@@ -287,7 +287,7 @@ internal class IsolatedWorldArticleBridge private constructor(
 
     private fun readVisible(ordinal:Int,count:Int,done:(WorldState)->Unit) {
         val g = current()
-        if (g == null || g.navigation != navigation || g.surface.surfaceRef != surfaceRef || g.url != url || ordinal !in 0..31 || count !in 1..8) {
+        if (g == null || g.navigation != navigation || g.surface.surfaceRef != surfaceRef || g.url != url || ordinal !in 0..31 || count !in 1..(if(planBounds!=null)16 else 8)) {
             invalidate()
             return done(state)
         }
@@ -327,6 +327,7 @@ internal class IsolatedWorldArticleBridge private constructor(
                     "menu" -> Semantic.Menu
                     "nav" -> Semantic.Navigation
                     "button" -> Semantic.Button
+                    "label" -> Semantic.Label
                     "note" -> Semantic.Footnote
                     else -> error("Unsupported group")
                 }
@@ -617,6 +618,14 @@ internal fun inlineResult(doc: Document, result: Result): Result {
 // available in the separate, network-origin-bound UI partition.
 internal fun pageScope(grant:WorldGrant, rows:List<Segment>):ScopeStore.Key {
     require(rows.isNotEmpty())
+    // One foreground rendering projection can contain UI and prose as distinct
+    // semantic slots. It has no persistent term/memory read or write authority.
+    if(foregroundLiteralRoute(grant.route.destination.route)) {
+        require(permitsSiteUi(grant))
+        val b=grant.memory.binding
+        return ScopeStore.Key(b.copy(scope=ScopeStore.Scope(b.scope.profile,
+            ScopeStore.Kind.ForegroundPage,grant.navigation)))
+    }
     val ui=setOf(Semantic.Menu,Semantic.Button,Semantic.Navigation,Semantic.Label)
     if(rows.none { it.semantic in ui }) return grant.memory
     require(rows.all { it.semantic in ui })
@@ -698,7 +707,7 @@ internal object WorldCode {
       for (const event of ['pagehide','popstate','hashchange']) {
         window.addEventListener(event, expire, {once:true, capture:true});
       }
-      const deny = 'form,input,textarea,select,option,label,script,style,noscript,template,iframe,frame,object,embed,svg,math,canvas,dialog,fieldset,code,pre,ruby,[data-sensitive],[aria-live],[disabled],[hidden],[inert],[contenteditable],[aria-hidden],[translate=no],[data-private],[autocomplete],[tabindex]';
+      const deny = 'form,input,textarea,select,option,label,script,style,noscript,template,iframe,frame,object,embed,svg,math,canvas,dialog,fieldset,code,pre,ruby,[data-sensitive],[aria-live],[disabled],[hidden],[inert],[contenteditable],[aria-hidden],[translate=no],[data-private],[autocomplete],[tabindex],[aria-modal=true],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]';
       function role(p) {
         if (!p || p.matches('[aria-label],[aria-labelledby]')) return null;
         if (!p.closest('a,button')) {
@@ -710,7 +719,12 @@ internal object WorldCode {
         if (p.matches('button[type="button"]') && !p.form && !p.hasAttribute('form') &&
             p.closest('nav,menu,header,footer')) return 'button';
         if (p.matches('a[href],menu > li') && !p.closest('button'))
-          return p.closest('menu') ? 'menu' : p.closest('nav,header,footer') ? 'nav' : null;
+          return p.closest('menu') ? 'menu' : p.closest('nav,header,footer') ? 'nav' :
+            ceiling && p.closest('main,article,[role=main],[role=article]') ? 'label' : null;
+        // For the reviewed foreground dialect, a leaf block in a semantic
+        // content region is prose even if a site uses div/list markup.
+        if (ceiling && p.matches('div,li,dt,dd,span') && !p.children.length &&
+            !p.closest('a,button') && p.closest('main,article,[role=main],[role=article]')) return 'p';
         return null;
       }
       // Keep incidental HTML indentation in the isolated document. The native
@@ -802,8 +816,12 @@ internal object WorldCode {
             if(!semantic || block.childNodes.length>17 || block.closest(deny)) continue;
             // Keep structural whitespace in place. Reject *all* other unknown
             // children so a protected paragraph cannot be captured in pieces.
-            const inline=semantic==='p' ? 'a[href],strong,em,b,i,span' : 'strong,em,b,i,span';
-            const children=Array.from(block.childNodes,c=>c.nodeType===3 ? c :
+            const inline=semantic==='p' || ceiling && semantic==='h' ? 'a[href],strong,em,b,i,span' : 'strong,em,b,i,span';
+            const ui=semantic==='nav'||semantic==='menu'||semantic==='button'||semantic==='label';
+            // Decorative icons are kept in the renderer; they are not literals.
+            // A foreground UI control still admits exactly one visible text leaf.
+            const children=Array.from(block.childNodes).filter(c=>!(ceiling && ui && c.nodeType===1 &&
+              c.matches('svg,img') && !c.matches('[aria-label],[aria-labelledby]'))).map(c=>c.nodeType===3 ? c :
               c.nodeType===1 && c.matches(inline) && !c.matches('[aria-label],[aria-labelledby]') &&
                 c.childNodes.length===1 && c.firstChild.nodeType===3 ? c.firstChild : null);
             if(children.some(n=>!n || n.length>1024)) continue;
@@ -843,8 +861,16 @@ internal object WorldCode {
               (plan && layout!==directLayout)) return [];
           directLayout=layout;
           if (bound!==0) {
-            if (plan || start || anchor || bound<50 || bound>990 ||
-                doc.querySelector('form,input,select,button[form],iframe,dialog,[aria-modal],[data-private],[data-sensitive]')) return [];
+            if (plan || start || anchor || bound<50 || bound>990) return [];
+            // Public foreground literal admission is per visible node, not per
+            // page. An unrelated search box, hidden form or iframe must not
+            // suppress the content IR. Never capture fields, frames or private
+            // ancestry; an active form/modal is still a hard stop.
+            if (doc.activeElement?.closest('input,textarea,select,[contenteditable],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]') ||
+                Array.from(doc.querySelectorAll('dialog[open],[aria-modal=true]')).some(e=>{
+                    const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+                    return s.display!=='none' && s.visibility==='visible' && r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight;
+                })) return [];
             viewport=frame();
             if(!viewport) return [];
             ceiling=bound;
@@ -856,19 +882,19 @@ internal object WorldCode {
           if (plan ? (!plan.applied || plan.key!==key || plan.anchor!==anchor ||
               plan.observer.takeRecords().length || plan.history.length+plan.nodes.length>=64)
               : anchor!==0) return [];
-          if (doc.querySelector('input[type=password],input[autocomplete],textarea,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')) return [];
+          if (!ceiling && doc.querySelector('input[type=password],input[autocomplete],textarea,[contenteditable],[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')) return [];
           const ordered=plan ? plan.ordered : queue(limit);
           const nodes=[], rows=[];
           let ordinal=0, size=0;
           for (const {members,block,id} of ordered) {
             if (id<=anchor || members.some(n=>!visible(n,block))) continue;
             const kind=role(block || members[0].parentElement);
-            const ui=k=>k==='nav'||k==='menu'||k==='button';
+            const ui=k=>k==='nav'||k==='menu'||k==='button'||k==='label';
             if (!kind || (!allowUi && ui(kind)) || ordinal++<start) continue;
             const count=members.length;
             if (id+count-1>4096 || nodes.length+count>limit ||
                 (size+=members.reduce((sum,n)=>sum+n.length,0))>4096) break;
-            if (nodes.length && ui(nodes[0].kind)!==ui(kind)) break;
+            if (!ceiling && nodes.length && ui(nodes[0].kind)!==ui(kind)) break;
             for(const [offset,node] of members.entries()) {
               const parent=node.parentElement;
               const padding=edges(node,block);
@@ -881,7 +907,19 @@ internal object WorldCode {
           if (!nodes.length) return [key,[],ceiling,ordered.some(group=>group.id>anchor)];
           const history=plan ? plan.history.concat(plan.nodes) : [];
           const observer=plan ? plan.observer : new MutationObserver(expire);
-          observer.observe(doc,{subtree:true,characterData:true,childList:true,attributes:true});
+          if (ceiling) {
+            // Freeze the captured groups, not an unrelated carousel or banner.
+            // Before send/apply, every source, parent, role and visible box is
+            // independently revalidated against the native document lease.
+            const ancestors=new Set();
+            for(const item of nodes) {
+              const group=item.block||item.parent;
+              observer.observe(group,{subtree:true,characterData:true,childList:true,attributes:true});
+              for(let a=group.parentElement;a;a=a.parentElement) ancestors.add(a);
+            }
+            for(const a of ancestors) if(!nodes.some(item=>(item.block||item.parent)===a))
+              observer.observe(a,{attributes:true});
+          } else observer.observe(doc,{subtree:true,characterData:true,childList:true,attributes:true});
           plan={key,nodes,ordered,history,previous:anchor,anchor:rows[rows.length-1][1],observer,applied:false};
           return [key,rows,ceiling,ordered.some(group=>group.id>plan.anchor)];
         }

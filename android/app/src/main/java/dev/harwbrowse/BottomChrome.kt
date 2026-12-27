@@ -46,12 +46,13 @@ internal fun BrowserDock(state:Dock,origin:String,address:String,count:Int,back:
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val compact=maxWidth<540.dp
-        val side=if(maxWidth<=360.dp) 10.dp else 12.dp
-        Surface(color=colors.surfaceContainerLow,modifier=Modifier.fillMaxWidth()) {
+        val side=if(maxWidth<=360.dp) 4.dp else 7.dp
+        Surface(color=colors.surfaceContainerLow,shape=RoundedCornerShape(25.dp),
+            border=BorderStroke(1.dp,colors.outlineVariant),shadowElevation=3.dp,
+            modifier=Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=8.dp)) {
             Column(horizontalAlignment=Alignment.CenterHorizontally) {
-                HorizontalDivider(color=colors.outlineVariant)
                 Column(Modifier.widthIn(max=620.dp).fillMaxWidth()
-                    .padding(start=side,end=side,top=8.dp,bottom=16.dp)) {
+                    .padding(horizontal=side,vertical=4.dp)) {
                     if(state==Dock.Address) {
                         AddressEditor(address,navigate) {action("dismiss")}
                     } else {
@@ -85,7 +86,7 @@ internal fun BrowserDock(state:Dock,origin:String,address:String,count:Int,back:
 
 @Composable
 private fun DockIcon(icon:String,label:String,enabled:Boolean,compact:Boolean,action:()->Unit) {
-    IconButton(action,Modifier.width(if(compact)39.dp else 48.dp).height(48.dp)
+    IconButton(action,Modifier.width(if(compact)38.dp else 48.dp).height(48.dp)
         .semantics{contentDescription=label},enabled=enabled) {Glyph(icon,Modifier.size(21.dp))}
 }
 
@@ -162,20 +163,23 @@ internal fun MenuRow(icon:String,label:String,enabled:Boolean=true,action:()->Un
     }
 }
 
+internal fun quickMenuItems(home:Boolean,canSave:Boolean,saved:Boolean,fixture:Boolean,
+                            paragraphAvailable:Boolean,mode:ChatView,privateMode:Boolean)=buildList {
+    if(!home && canSave) add(Triple("star",if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
+    if(!home) add(Triple("history","Lokales Glossar","memory"))
+    if(!privateMode)add(mode.chatMenuItem())
+    add(Triple("more","Erweitertes Menü","more"))
+    if(!home) add(Triple("translate",if(fixture)"Lokale Beispielseite" else if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen",if(fixture)"fixture" else "translate"))
+    // Bottom-aligned reverse-scrolling menu: the refresh button stays nearest
+    // the dock rather than being clipped above the other actions.
+    if(!home) add(Triple("refresh","Website neu laden","reload"))
+}
+
 @Composable
 internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,saved:Boolean,
                                  canClose:Boolean,canDemo:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,back:Boolean,forward:Boolean,canOpen:Boolean,privateMode:Boolean,action:(String)->Unit) {
     val colors=MaterialTheme.colorScheme
-    val items=if(quick) buildList {
-        if(!home) {
-            add(Triple("refresh","Neu laden","reload"))
-            if(canSave) add(Triple("star",if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
-        }
-        if(!home) add(Triple("history","Lokales Glossar","memory"))
-        if(!privateMode)add(mode.chatMenuItem())
-        if(!home) add(Triple("translate",if(fixture)"Lokale Beispielseite" else if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen",if(fixture)"fixture" else "translate"))
-        add(Triple("more","Erweitertes Menü","more"))
-    } else listOf(
+    val items=if(quick) quickMenuItems(home,canSave,saved,fixture,paragraphAvailable,mode,privateMode) else listOf(
         Triple("back","Zurück","back"),Triple("forward","Vor","forward"),
         Triple("home","Startseite","home"),Triple("eye","Privates Profil öffnen","newPrivate"),Triple("tabs","Tabs verwalten","manage"),
         Triple("star","Favoriten","favorites"),Triple("history","Verlauf","history"),
@@ -183,7 +187,7 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
         Triple("settings","Einstellungen","settings"),Triple("close","Tab schließen","close")).filterNot {privateMode && it.third in setOf("chat","closeChat")}
     Box(Modifier.align(Alignment.BottomCenter).widthIn(max=620.dp).fillMaxWidth().padding(start=10.dp,end=10.dp,top=10.dp,bottom=20.dp),
         contentAlignment=Alignment.BottomEnd) {
-        if(quick) Column(Modifier.verticalScroll(rememberScrollState(),reverseScrolling=true),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        if(quick) Column(Modifier.verticalScroll(rememberScrollState(),reverseScrolling=true),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             items.forEachIndexed { index,(icon,title,route) ->
                 val rise=remember {androidx.compose.animation.core.Animatable(0f)}
                 LaunchedEffect(Unit) {
@@ -199,6 +203,7 @@ internal fun BoxScope.BrowserMenu(quick:Boolean,home:Boolean,canSave:Boolean,sav
             }
         } else Surface(shape=RoundedCornerShape(24.dp),color=colors.surfaceContainer,modifier=Modifier.widthIn(max=320.dp)) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical=8.dp)) {
+                if (!home) MenuRow("refresh","Website neu laden") {action("reload")}
                 if (!home && !fixture)
                     MenuRow("translate",if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen") {action("translate")}
                 if (!home && !fixture && canSave) {

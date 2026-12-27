@@ -47,10 +47,17 @@ internal data class TranslationRoute(val destination: Destination, val target: T
 internal data class Live(val document: Document, val route: TranslationRoute,
                          val scriptsEnabled: Boolean, val authorized: Boolean)
 
+// Renderer-derived live dialect. The native compiler in Harwness receives
+// these exact IDs, groups, roles and literals, not DOM selectors or model code.
+internal data class RenderIrSlot(val id:Long,val group:Long,val semantic:Semantic,val text:String)
+internal data class RenderIr(val surface:String,val navigation:String,val epoch:Long,val revision:Long,
+    val slots:List<RenderIrSlot>)
+
 internal class Literal(val id: String, val text: String)
 internal class Preview internal constructor(
     val route: TranslationRoute, val digest: String, val index: Int, val count: Int,
-    val rows: List<Literal>, val inlineRuns: List<IntRange> = emptyList()
+    val rows: List<Literal>, val inlineRuns: List<IntRange> = emptyList(),
+    val renderIr:RenderIr?=null
 )
 internal class Request internal constructor(
     val operation: String, val digest: String, val route: TranslationRoute,
@@ -108,7 +115,9 @@ internal class PageTranslation(document: Document, private val route: Translatio
             route.limit.micros.toString(), plan.dependencies.size.toString())
         with(saved.memory.binding) {
             fields.addAll(listOf(scope.profile, scope.kind.name, scope.id, scope.work.orEmpty(), source, target))
-            require(saved.segments.all {
+            if(scope.kind==ScopeStore.Kind.ForegroundPage) {
+                require(foregroundLiteralRoute(route.destination.route) && saved.memory.through==null && scope.id==plan.lease)
+            } else require(saved.segments.all {
                 (it.semantic in setOf(Semantic.Menu, Semantic.Navigation, Semantic.Button, Semantic.Label)) ==
                     (scope.kind == ScopeStore.Kind.SiteUi)
             })
@@ -192,7 +201,12 @@ internal class PageTranslation(document: Document, private val route: Translatio
 
     fun review(live: Live): Preview? {
         if (phase != Phase.Review || !current(live)) return null
-        return Preview(route, digest(manifest, batch.toString()), batch, batches.size, rows(), inlineRuns())
+        val ir=if(saved.memory.binding.scope.kind==ScopeStore.Kind.ForegroundPage && batches.size==1)
+            RenderIr(plan.surface.surfaceRef,plan.lease,plan.surface.epoch,plan.surface.revision,
+                Collections.unmodifiableList(plan.slots.zip(saved.segments).map { (slot, segment) ->
+                    RenderIrSlot(slot.bindingId,slot.protectedParent,segment.semantic,segment.text)
+                })) else null
+        return Preview(route, digest(manifest, batch.toString()), batch, batches.size, rows(), inlineRuns(),ir)
             .also { preview = it }
     }
 

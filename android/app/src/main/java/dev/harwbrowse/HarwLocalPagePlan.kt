@@ -25,7 +25,7 @@ internal data class HarwPageChoice(val provider:String,val model:String)
 internal data class HarwPageReview(val choice:HarwPageChoice,val endpoint:String,val count:Int,val outputLimit:Int)
 internal interface HarwPagePermit:AutoCloseable {
     val review:HarwPageReview
-    suspend fun execute():List<String>
+    suspend fun execute(fresh:RenderIr):List<String>
     fun cancel()
 }
 
@@ -91,7 +91,7 @@ internal class HarwLocalPagePlan private constructor(
         val shown=checkNotNull(bridge.review())
         check(shown.route==grant.route && shown.count==1 && shown.index==0)
         val pending=checkNotNull(HarwPageProvider.prepare(tab.view.context.applicationContext,"und",
-            grant.route.target.code,shown.rows.map {it.text}))
+            grant.route.target.code,checkNotNull(shown.renderIr)))
         try {
             check(current()==grant && tab.article===bridge && pending.review.choice==choice &&
                 pending.review.count==shown.rows.size && pending.review.outputLimit==4096)
@@ -114,7 +114,9 @@ internal class HarwLocalPagePlan private constructor(
         },{dispatch.complete(null)})
         val request=checkNotNull(dispatch.await())
         check(current()==grant && tab.article===bridge)
-        val values=native.execute()
+        // approveAndDispatch re-probed every original slot and its visible
+        // geometry twice. The Rust live compiler verifies this same projection.
+        val values=native.execute(checkNotNull(shown.renderIr))
         currentCoroutineContext().ensureActive()
         check(current()==grant && tab.article===bridge && values.size==request.rows.size)
         val result=Result(request.operation,request.digest,request.route.destination.stamp,Outcome.Accepted,

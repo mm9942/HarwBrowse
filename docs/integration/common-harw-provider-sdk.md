@@ -23,6 +23,44 @@ role-specific assignments to the Rust/UniFFI implementation.
 - Pass `-PharwCommonAppSdk=/path/to/verified/export` to Gradle. Do not mix it
   with the legacy `harwInputs` optional debug SDK.
 
+## Native live-renderer IR (Beta 17)
+
+Harwness PR #242 `15e1a82364431fbfd01290e8896930c994eb1c5c` adds
+`harw-frontend-ir::live` and the real UniFFI `LocalPagePermit` consumer. Its
+exact official common ARM64 export (all manifest files verified) has native
+SHA-256 `f145946e650f1b6e72c993426a90415cbc5ee93269a1130e11fae3c700f56324`
+and Kotlin binding SHA-256 `3628878e5bba715d5564391e1fb7e512308aa329f1b2eeedcd7bacde431301c2`.
+The old detached literal SDK remains available to other consumers; this Browser
+uses the native live compiler instead.
+
+1. WebView still performs real HTML/CSS/JavaScript layout and navigation.
+2. The origin-pinned isolated DOM adapter lowers visible, eligible literals
+   into `RenderIr`: surface, navigation, epoch/revision, ordered slot IDs,
+   protected group IDs, semantic role, and exact original text. Unrelated
+   forms/iframes do not block a whole page; form fields, hidden/private
+   subtrees, frames, credential activity and active modal dialogs are excluded.
+3. Harwness lowers to `harw_frontend_ir::live::Plan`, retaining source digests
+   and native IDs locally. Its model language contains semantic roles, local
+   protected-group ordinals and literal text, never DOM IDs, selectors, URLs,
+   executable code or credentials. A foreground-page scope is ephemeral and
+   cannot read or write persistent memory. The reviewed viewport remains bounded
+   (up to 16 slots and 4096 characters); the app does not fetch another page.
+4. Exact selected provider/model, explicit approval and fresh document probe
+   precede dispatch. The Rust compiler validates the candidate and projects it
+   back to ordered typed slot patches. Android verifies slot/group/role identity
+   and the isolated renderer verifies before-images and visibility again before
+   applying reversible CharacterData updates. No new HTML or JavaScript is
+   produced by the model. Unrelated carousel changes do not invalidate exact
+   captured groups; targeted mutation and stale document revisions do.
+
+Evidence: the real headless Chromium synthetic HTTPS fixture failed on the old whole-document guard and now captures six ordered navigation/heading/prose slots, preserves links, applies and restores text, tolerates unrelated carousel mutation and rejects a changed protected source. The Harwness crate passed 15 tests, the actual synthetic TCP provider/native IR test passed (one request, strict ordered compiled patches and stale revision rejection), and 89 focused Android Kotlin/Robolectric tests passed with the exact new SDK. The reload flow catches preparation/native exceptions and handles `onRenderProcessGone` without closing the browser; the renderer crash test verifies tab retirement. No real account or paid model call or physical device acceptance is claimed.
+
+The ordinary source adapter, typed renderer dialect, native SDK consumer and
+actual WebView patching are separate boundaries. This does not claim that
+Harwness is now a general browser engine or that all TUI/chat frontends consume
+this live dialect. Normal chapter navigation, real model inference on the
+owner's S26, and full-page continuity remain device acceptance gates.
+
 ## Visible local API translation
 
 Choose an exact locally configured provider and model for Translation in the

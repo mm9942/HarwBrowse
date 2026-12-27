@@ -60,6 +60,28 @@ class WebRuntimeTest {
         assertFalse(view.settings.javaScriptEnabled)
     }
 
+    @Test fun rendererCrashIsOwnedByTheTabAndDoesNotTriggerProcessExit() {
+        val tab=Tab(RuntimeEnvironment.getApplication(),false,true,true,OriginHistory())
+        val failed=object:android.webkit.RenderProcessGoneDetail() {
+            override fun didCrash()=true
+            override fun rendererPriorityAtExit()=0
+        }
+        assertTrue(tab.view.webViewClient.onRenderProcessGone(tab.view,failed))
+        assertTrue(tab.rendererFailed)
+        assertTrue(tab.discarded)
+        assertFalse(tab.ready)
+        assertFalse(tab.tryNavigate("https://example.invalid/"))
+        tab.dispose() // idempotent; no call into the destroyed renderer
+    }
+
+    @Test fun preparationExceptionDoesNotCrashOrReplayReload() {
+        view.settings.javaScriptEnabled=false;view.settings.blockNetworkLoads=false
+        shadow.pushEntryToHistory(url)
+        val engine=WebRuntime(view,false,{true},{true},{throw IllegalStateException("renderer gone")})
+        assertFalse(engine.run(Action.RELOAD,url))
+        assertEquals(0,shadow.reloadInvocations)
+    }
+
     @Test fun blockStaleOfflineProfileDriftAndRevokedLoads() {
         val engine = runtime { active = false; true }
         shadow.pushEntryToHistory(url)

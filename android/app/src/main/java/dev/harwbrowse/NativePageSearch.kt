@@ -30,6 +30,11 @@ internal class NativePageSearch(
             disposed = true
             reset()
         }
+        fun rendererGone() {
+            disposed=true
+            session?.abandon()
+            session=null
+        }
     }
 
     private var detach: (() -> Unit)? = null
@@ -65,6 +70,8 @@ internal class NativePageSearch(
     fun next(forward: Boolean) {
         if (!closed && hasMatches && current()) view.findNext(forward)
     }
+
+    private fun abandon() {closed=true;request=null;hasMatches=false;detach=null}
 
     // Close before WebView.destroy(); subsequent Compose disposal is harmless.
     fun close() {

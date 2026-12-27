@@ -106,6 +106,12 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
         return if (closed || reset()) null else quarantine()
     }
 
+    fun rendererGone() {
+        // Renderer destruction is the authority boundary: it must never be
+        // queried or have credentials reconfigured after this callback.
+        closed=true; committed=null; pending=null; active=null
+    }
+
     fun close(): CredentialStatus? {
         val result = invalidate()
         closed = true
@@ -149,6 +155,9 @@ internal fun credentialOrigin(url: String?): String? {
 /** Fresh per tab. OS form data never enters translation, model or memory APIs. */
 internal class CredentialWebView(context:Context,private val profile:PrivateProfileLease?=null) : WebView(context) {
     private var autofillOrigin:String?=null
+    // Fresh WebViews default to NONE. Do not repeatedly touch a native WebAuthn
+    // renderer setting on every navigation if the user never enabled it.
+    private var webAuthnNeedsReset=false
     init {
         try {profile?.attach(this)}
         catch(e:RuntimeException) {
@@ -206,6 +215,7 @@ internal class CredentialWebView(context:Context,private val profile:PrivateProf
                     else {
                         // The credential provider independently authorizes the browser
                         // package/signing certificate and the WebAuthn relying party.
+                        webAuthnNeedsReset=true
                         WebSettingsCompat.setWebAuthenticationSupport(settings,WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
                         if(WebSettingsCompat.getWebAuthenticationSupport(settings)==WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
                             CredentialStatus.PASSKEY_ENABLED else CredentialStatus.PROVIDER_UNAVAILABLE
@@ -217,11 +227,14 @@ internal class CredentialWebView(context:Context,private val profile:PrivateProf
             autofillOrigin=null
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             // Navigation/retirement returns the platform setting to NONE.
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) return true
+            if(!webAuthnNeedsReset) return true
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) return false
             WebSettingsCompat.setWebAuthenticationSupport(settings,
                 WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_NONE)
-            return WebSettingsCompat.getWebAuthenticationSupport(settings) ==
+            val cleared=WebSettingsCompat.getWebAuthenticationSupport(settings) ==
                 WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_NONE
+            if(cleared) webAuthnNeedsReset=false
+            return cleared
         }
     })
 

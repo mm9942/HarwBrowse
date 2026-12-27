@@ -2,7 +2,7 @@ package dev.harwbrowse
 
 // Trusted host supplies verified identity and edition order. No global lookup.
 internal class ScopeStore {
-    enum class Kind { SiteUi, Site, Topic, NovelWork }
+    enum class Kind { SiteUi, Site, Topic, NovelWork, ForegroundPage }
     data class Scope(val profile:String, val kind:Kind, val id:String, val work:String? = null) {
         init {
             require(profile.isNotBlank() && id.isNotBlank())
@@ -30,6 +30,7 @@ internal class ScopeStore {
     private val rows = mutableMapOf<Binding,MutableList<Edit>>()
     @Synchronized fun read(key:Key, term:String):Snapshot {
         require(term.isNotBlank())
+        if(key.binding.scope.kind==Kind.ForegroundPage) return Snapshot(0,null)
         val history = rows[key.binding].orEmpty()
         val latest = history.lastOrNull {
             it.term == term && (it.at == null || it.at.visibleAt(requireNotNull(key.through)))
@@ -38,6 +39,7 @@ internal class ScopeStore {
     }
     @Synchronized fun correct(key:Key, expected:Long, term:String, value:String?):Long? {
         require(term.isNotBlank() && (value == null || value.isNotBlank()))
+        if(key.binding.scope.kind==Kind.ForegroundPage) return null
         if (rows[key.binding].orEmpty().size.toLong() != expected) return null
         val history = rows.getOrPut(key.binding) { mutableListOf() }
         history.add(Edit(key.through,term,value))

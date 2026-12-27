@@ -35,14 +35,14 @@ val sharedSdk = providers.gradleProperty("harwCommonAppSdk").orNull?.let(::file)
 if (sharedSdk != null) {
     check(inputs == null) { "Use one Harwness Android SDK, not two overlapping native ABIs" }
     val expected = mapOf(
-        "jni/arm64-v8a/libharw_mobile_ffi.so" to "6b91bd09d3e0461025bdea6dc6fe14d1aaf592f7e8f0edb41907aa7d496d8451",
-        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "f2ec7b74b989b53e29f27093546b7f47bab19cdc7dabc06a638c5a36d627792f",
+        "jni/arm64-v8a/libharw_mobile_ffi.so" to "f145946e650f1b6e72c993426a90415cbc5ee93269a1130e11fae3c700f56324",
+        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "3628878e5bba715d5564391e1fb7e512308aa329f1b2eeedcd7bacde431301c2",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
         "source/dev/harw/mobile/AppProviderSettings.kt" to "a79e9e8a61ca74944384238d7f2886b662056f67ef107534f6cde60dcd5a6fb5",
         "source/dev/harw/mobile/AtomicFileStatus.kt" to "7acb80567fc28f14a10832bc9ac4c0c942dc9aacb8226148c9b5c3ee38583c1d",
         "source/dev/harw/mobile/ProviderKeystore.kt" to "17b712d82cf70ee26ac32afb88c9db30a87d893f22a79627f866263d84b5ba27",
         "source/dev/harw/mobile/WrappedKeyDomain.kt" to "6542391c5aac9365363393baba5606c326154851c165ce3619041551249b7420",
-        "source/dev/harw/mobile/HarwLocalTranslation.kt" to "7824831b472a379eb1ae4d7cb71a0e98f14159195d5360eee8e59ef6e9005837",
+        "source/dev/harw/mobile/HarwLocalTranslation.kt" to "4bff1b1995d75f6095fd55c9df7ed08d0b8ddbd79e93fcd9fcae90bb3efe30f3",
     )
     require(!Files.isSymbolicLink(sharedSdk.toPath())) { "Linked SDK root is not allowed" }
     val actual = listOf("source", "uniffi", "jni").flatMap { root ->
@@ -113,8 +113,8 @@ android {
         buildConfigField("String", "HARW_OWNER_CERT_SHA256", "\"$harwOwnerCertSha256\"")
         minSdk = 28
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.1-beta.16"
+        versionCode = 27
+        versionName = "0.1-beta.17"
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {
