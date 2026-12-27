@@ -116,7 +116,8 @@ private fun siwcRandomValue(): String = siwcBase64(ByteArray(32).also(Random::ne
 
 internal fun siwcBase64(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
-internal enum class SiwcFailureKind { CallbackTimeout, Denied, InvalidResponse }
+internal enum class SiwcStage { Starting, ListenerReady, BrowserOpened, CallbackReceived, CodeExchanged, IdentityVerified, Stored }
+internal enum class SiwcFailureKind { CallbackTimeout, ListenerUnavailable, Denied, InvalidResponse }
 internal class SiwcFailure(val kind: SiwcFailureKind = SiwcFailureKind.InvalidResponse) : Exception()
 internal fun hasPlan(scope: String) = scope.split(' ').containsAll(
     listOf("openid", "offline_access", "resource.invoke", SiwcPlanScope)
@@ -213,13 +214,14 @@ internal class Credentials(
 }
 
 private fun exchange(client: String, form: List<Pair<String, String>>, subject: String?,
-                     nonce: String?, previous: Credentials? = null): Credentials {
+                     nonce: String?, previous: Credentials? = null, onStage: (SiwcStage) -> Unit = {}): Credentials {
     val now = Instant.now().epochSecond
     val response = openAiJson("/api/accounts/oauth/token",
         siwcForm(form + listOf("client_id" to client, "resource" to SiwcResource)).encodeToByteArray())
+    onStage(SiwcStage.CodeExchanged)
     require(response.string("token_type").equals("Bearer", ignoreCase = true))
     val scope = if (response.has("scope")) requireNotNull(response.string("scope")) else requireNotNull(previous).scope
-    require(hasPlan(scope))
+    if (!hasPlan(scope)) throw SiwcFailure(SiwcFailureKind.Denied)
     val lifetime = requireNotNull(response.integer("expires_in"))
     require(lifetime in 1..86400)
     val keys = openAiJson("/.well-known/jwks.json")
@@ -248,6 +250,7 @@ private fun exchange(client: String, form: List<Pair<String, String>>, subject: 
     }
     val expiry = minOf(now + lifetime, requireNotNull(claims.integer("exp")))
     require(expiry > Instant.now().epochSecond)
+    onStage(SiwcStage.IdentityVerified)
     return Credentials(client, verified, accessSubject, access, refresh, idToken, scope, expiry, earliest)
 }
 
@@ -268,28 +271,43 @@ internal fun revoke(record: Credentials) {
 
 internal suspend fun signInWithChatgpt(
     hostId: String, returningClient: String?, expectedSubject: String?,
-    openBrowser: (String) -> Unit, onVerifying: () -> Unit, beforeTokenExchange: (String) -> Unit
+    openBrowser: (String) -> Unit, onStage: (SiwcStage) -> Unit, onRejected: () -> Unit, beforeTokenExchange: (String) -> Unit
 ): Credentials = withContext(Dispatchers.IO) {
-    val (attempt, callback) = ServerSocket().use { server ->
-        server.bind(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0), 4)
-        server.soTimeout = 350
+    val (attempt, callback) = openLoopbackListener().use { server ->
         val attempt = SiwcAttempt(server.localPort, hostId, returningClient)
+        onStage(SiwcStage.ListenerReady)
         withContext(Dispatchers.Main.immediate) { openBrowser(attempt.authorizeUrl) }
-        attempt to waitForChatgptCallback(server, attempt)
+        onStage(SiwcStage.BrowserOpened)
+        attempt to awaitLoopbackCallback(server, attempt, onRejected = onRejected)
     }
     if (callback !is SiwcCallback.Code) throw SiwcFailure(SiwcFailureKind.Denied)
-    withContext(Dispatchers.Main.immediate) { onVerifying() }
+    onStage(SiwcStage.CallbackReceived)
     beforeTokenExchange(callback.clientId)
     currentCoroutineContext().ensureActive()
     exchange(callback.clientId, listOf("grant_type" to "authorization_code", "code" to callback.code,
-        "code_verifier" to attempt.verifier, "redirect_uri" to attempt.redirectUri), expectedSubject, attempt.nonce)
+        "code_verifier" to attempt.verifier, "redirect_uri" to attempt.redirectUri), expectedSubject, attempt.nonce, onStage = onStage)
 }
 
-private suspend fun waitForChatgptCallback(
+internal fun openLoopbackListener(): ServerSocket {
+    val server = ServerSocket()
+    try {
+        server.bind(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0), 4)
+        server.soTimeout = 350
+        return server
+    } catch (_: Exception) {
+        runCatching { server.close() }
+        throw SiwcFailure(SiwcFailureKind.ListenerUnavailable)
+    }
+}
+
+internal suspend fun awaitLoopbackCallback(
     server: ServerSocket,
     attempt: SiwcAttempt,
+    timeoutMillis: Long = TimeUnit.MINUTES.toMillis(5),
+    onRejected: () -> Unit = {},
 ): SiwcCallback {
-    val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5)
+    require(timeoutMillis in 1..TimeUnit.MINUTES.toMillis(5))
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
     while (System.nanoTime() < deadline) {
         currentCoroutineContext().ensureActive()
         val socket = try {
@@ -310,6 +328,7 @@ private suspend fun waitForChatgptCallback(
             }
             runCatching { writeCallbackReply(socket, callback != null, message) }
             if (callback != null) return callback
+            onRejected()
         }
     }
     throw SiwcFailure(SiwcFailureKind.CallbackTimeout)

@@ -1,11 +1,13 @@
 package dev.harwbrowse.account
 
 import android.content.SharedPreferences
+import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import dev.harwbrowse.ChatGptPhase
 import dev.harwbrowse.ChatGptProvider
@@ -16,12 +18,14 @@ import dev.harwbrowse.Usage
 import dev.harwbrowse.translation.TranslationRoute
 import dev.harwbrowse.siwc.SiwcFailure
 import dev.harwbrowse.siwc.SiwcFailureKind
+import dev.harwbrowse.siwc.SiwcStage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 // Native host only. Target an external system browser in its own task. Do not
@@ -33,6 +37,7 @@ internal fun interface ExternalSignInBrowser {
 // A phase-only diagnostic: never expose response bodies, callback URLs or tokens.
 internal fun siwcFailureIssue(error: SiwcFailure): AccountIssue = when (error.kind) {
     SiwcFailureKind.CallbackTimeout -> AccountIssue.Timeout
+    SiwcFailureKind.ListenerUnavailable -> AccountIssue.ListenerFailed
     SiwcFailureKind.Denied -> AccountIssue.Denied
     SiwcFailureKind.InvalidResponse -> AccountIssue.InvalidResponse
 }
@@ -45,8 +50,9 @@ internal fun rememberChatGptAccount(
     browser: ExternalSignInBrowser?
 ): TranslationAccount {
     val scope = rememberCoroutineScope()
-    val owner = remember(scope, provider, normalPreferences, browser) {
-        ChatGptAccountOwner(provider, normalPreferences, browser, scope)
+    val context = LocalContext.current.applicationContext
+    val owner = remember(scope, provider, normalPreferences, browser, context) {
+        ChatGptAccountOwner(provider, normalPreferences, browser, context, scope)
     }
     return rememberTranslationAccount(lifecycle, owner)
 }
@@ -95,6 +101,7 @@ internal class ChatGptAccountOwner(
     private val provider: ChatGptProvider,
     private val preferences: SharedPreferences,
     private val browser: ExternalSignInBrowser?,
+    private val context: Context,
     private val scope: CoroutineScope
 ) : TranslationAccountOwner {
     private val chat = TranslationProvider.ChatGPT
@@ -104,17 +111,23 @@ internal class ChatGptAccountOwner(
     private var restored = false
     private var busy = false
     private var operation: Job? = null
+    private var observedAttempt = 0L
     private var last: ChatGptStatus? = null
     private val welcomeKey = "page-translation.chatgpt.welcome.v1"
 
-    private fun publish(status: ChatGptStatus, issue: AccountIssue? = null) {
+    private fun publish(status: ChatGptStatus, issue: AccountIssue? = null, stage: SiwcStage? = null, rejected: Int = 0) {
         last = status
         val seen = status.phase != ChatGptPhase.CONNECTED || preferences.getBoolean(welcomeKey, false)
-        state.value = mapOf(chat to status.accountSnapshot(++revision, browser != null, seen, issue))
+        state.value = mapOf(chat to status.accountSnapshot(++revision, browser != null, seen, issue).copy(signInStage = stage, rejectedCallbacks = rejected))
     }
 
     override fun onForeground() {
         if (busy) return
+        val signIn = OAuthSignInSession.state.value
+        if (signIn.id > observedAttempt) {
+            observeSignIn(signIn.id)
+            return
+        }
         if (!restored) {
             runOperation(AccountAction.Check)
         } else {
@@ -148,7 +161,9 @@ internal class ChatGptAccountOwner(
         val status = state.value.getValue(chat)
         if (provider != chat || revision != status.revision || !status.allows(chat, action, SystemClock.elapsedRealtime())) return
         if (action == AccountAction.Cancel) {
-            operation?.cancel()
+            val pending = OAuthSignInSession.state.value
+            if (pending.active && pending.id == observedAttempt) OAuthSignInSession.cancel(pending.id)
+            else operation?.cancel()
             return
         }
         if (busy) return
@@ -158,6 +173,13 @@ internal class ChatGptAccountOwner(
             return
         }
         when (action) {
+            AccountAction.Connect -> {
+                val launcher = browser ?: return
+                invalidateReview()
+                val id = OAuthSignInSession.begin(context, this.provider, launcher)
+                if (id == null) publish(current, AccountIssue.ListenerFailed)
+                else observeSignIn(id)
+            }
             AccountAction.DismissWelcome -> {
                 preferences.edit().putBoolean(welcomeKey, true).apply()
                 publish(current)
@@ -174,11 +196,35 @@ internal class ChatGptAccountOwner(
         }
     }
 
+    // The Activity owns only this subscription; disposing the UI never cancels
+    // the service's attempt. Recreated owners read the same process snapshot.
+    private fun observeSignIn(id: Long) {
+        observedAttempt = id
+        busy = true
+        invalidateReview()
+        operation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                OAuthSignInSession.state.first { snapshot ->
+                    if (snapshot.id != id) return@first true
+                    if (snapshot.active) {
+                        val phase = if (snapshot.stage.ordinal < SiwcStage.CallbackReceived.ordinal)
+                            LinkPhase.InBrowser else LinkPhase.Verifying
+                        state.value = mapOf(chat to AccountStatus(++revision, phase, signInStage = snapshot.stage, rejectedCallbacks = snapshot.rejectedCallbacks))
+                        false
+                    } else {
+                        restored = true
+                        publish(provider.status(), snapshot.issue, snapshot.stage, snapshot.rejectedCallbacks)
+                        true
+                    }
+                }
+            } finally { busy = false }
+        }
+    }
+
     private fun runOperation(action: AccountAction) {
         busy = true
         invalidateReview()
         val pending = when (action) {
-            AccountAction.Connect -> LinkPhase.InBrowser
             AccountAction.Disconnect -> LinkPhase.Disconnecting
             else -> LinkPhase.Checking
         }
@@ -190,22 +236,6 @@ internal class ChatGptAccountOwner(
                     AccountAction.Check -> {
                         provider.restore()
                         restored = true
-                    }
-                    AccountAction.Connect -> {
-                        val result = provider.connect(onVerifying = {
-                            state.value = mapOf(chat to AccountStatus(++revision, LinkPhase.Verifying))
-                        }) { raw ->
-                            val uri = Uri.parse(raw)
-                            check(uri.scheme == "https" && uri.encodedAuthority == "auth.openai.com" &&
-                                uri.encodedPath == "/api/accounts/authorize" && uri.fragment == null)
-                            try {
-                                checkNotNull(browser).launch(uri)
-                            } catch (e: Exception) {
-                                issue = AccountIssue.NoBrowser
-                                throw e
-                            }
-                        }
-                        if (result.phase != ChatGptPhase.CONNECTED && issue == null) issue = AccountIssue.InvalidResponse
                     }
                     AccountAction.Discover -> {
                         val result = provider.loadModels()

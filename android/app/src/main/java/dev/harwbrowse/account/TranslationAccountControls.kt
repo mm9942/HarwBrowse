@@ -16,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import dev.harwbrowse.siwc.SiwcStage
 
 private object UnavailableOwner : TranslationAccountOwner {
     override val accounts = MutableStateFlow(emptyMap<TranslationProvider, AccountStatus>())
@@ -75,6 +76,20 @@ internal fun TranslationAccountSettings(account: TranslationAccount) {
             return@Column
         }
         Text(status.description(provider, now))
+        status.signInStage?.let { stage ->
+            val label = when (stage) {
+                SiwcStage.Starting -> "Anmeldedienst wird gestartet"
+                SiwcStage.ListenerReady -> "Lokaler Rückruf-Port ist bereit"
+                SiwcStage.BrowserOpened -> "Browser geöffnet · warte auf Freigabe und Rückruf"
+                SiwcStage.CallbackReceived -> "Rückruf empfangen · tausche Code aus"
+                SiwcStage.CodeExchanged -> "Token empfangen · prüfe Identität und Rechte"
+                SiwcStage.IdentityVerified -> "Identität und Rechte geprüft · speichere verschlüsselt"
+                SiwcStage.Stored -> "Anmeldung verschlüsselt gespeichert"
+            }
+            Text("OAuth · $label", style = MaterialTheme.typography.bodySmall)
+            if (status.rejectedCallbacks > 0) Text("Nicht akzeptierte Rückrufe: ${status.rejectedCallbacks}",
+                style = MaterialTheme.typography.bodySmall)
+        }
         if (provider == TranslationProvider.ChatGPT) {
             Text("Die Anmeldung gibt keine Seite frei. Erst eine separat freigegebene Übersetzung nutzt deinen ChatGPT-Tarif oder dein Guthaben.",
                 style = MaterialTheme.typography.bodySmall)
@@ -225,6 +240,7 @@ private fun AccountStatus.description(provider: TranslationProvider, now: Long):
         AccountIssue.SignInPending -> "Eine frühere Anmeldung läuft noch. Prüfe danach die Verbindung."
         AccountIssue.Denied -> "Zugriff nicht freigegeben."
         AccountIssue.NoBrowser -> "Kein unterstützter Browser für die Anmeldung verfügbar."
+        AccountIssue.ListenerFailed -> "Der lokale Anmeldedienst oder Rückruf-Port konnte nicht starten."
         AccountIssue.Timeout -> "Keine Rückmeldung vom Anmeldebrowser innerhalb von 5 Minuten. Bitte neue Anmeldung starten."
         AccountIssue.WrongAccount -> "Das gewählte Konto stimmt nicht mit der Verbindung überein."
         AccountIssue.InvalidResponse -> "Die Anmeldung konnte nicht bestätigt werden."

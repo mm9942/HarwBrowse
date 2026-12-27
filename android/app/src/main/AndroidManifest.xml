@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <queries>
         <package android:name="dev.harw.mobile"/>
         <intent>
@@ -10,6 +12,11 @@
     </queries>
     <application android:icon="@mipmap/harw_browser" android:roundIcon="@mipmap/harw_browser" android:label="HarwBrowse" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
+        <service android:name=".account.OAuthSignInService" android:exported="false"
+            android:stopWithTask="true" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Completes an explicitly started short ChatGPT OAuth loopback callback while the user is in the system browser."/>
+        </service>
         <activity android:name=".SelectionActivity" android:exported="true"
             android:excludeFromRecents="true" android:label="HarwBrowse · Übersetzen"
             android:windowSoftInputMode="adjustResize">

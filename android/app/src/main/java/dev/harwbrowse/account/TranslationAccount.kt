@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.StateFlow
+import dev.harwbrowse.siwc.SiwcStage
 
 internal enum class TranslationProvider(val label: String) {
     ChatGPT("ChatGPT"), HarwUia("Harw · UIA"), HarwHost("Harw · Hoststandard"), OpenAiApi("OpenAI API")
@@ -15,7 +16,7 @@ internal enum class LinkPhase {
 }
 
 internal enum class AccountIssue {
-    Cancelled, SignInPending, Denied, NoBrowser, Timeout, WrongAccount, InvalidResponse, Offline,
+    Cancelled, SignInPending, Denied, NoBrowser, ListenerFailed, Timeout, WrongAccount, InvalidResponse, Offline,
     DiscoveryFailed, DisconnectFailed, LocalSignOut, LimitReached
 }
 
@@ -50,7 +51,9 @@ internal data class AccountStatus(
     val validUntilElapsedMs: Long = 0,
     val models: List<TranslationModel> = emptyList(),
     val issue: AccountIssue? = null,
-    val welcomePending: Boolean = false
+    val welcomePending: Boolean = false,
+    val signInStage: SiwcStage? = null,
+    val rejectedCallbacks: Int = 0
 ) {
     val canChangeProvider: Boolean get() = phase != LinkPhase.InBrowser &&
         phase != LinkPhase.Verifying && phase != LinkPhase.Disconnecting
