@@ -49,7 +49,8 @@ internal object WorldPolicy {
             g.navigation.isBlank() || g.permit.isBlank() || g.revision < 0 ||
             g.surface.surfaceRef.isBlank() || g.url.length !in 1..2048 ||
             directOrigin(g.url) != g.origin) return false
-        return (!g.loadedDocument || g.route.destination.route==HARW_LOCAL_ROUTE) &&
+        return (!g.loadedDocument || wholeDocumentRoute(g.route.destination.route)) &&
+            (g.route.destination.route!=PLAN_DOCUMENT_ROUTE || g.loadedDocument) &&
             dev.harwbrowse.ArticleApproval.eligibleForRoute(g.url,g.origin,g.route.destination.route)
     }
 
@@ -296,7 +297,7 @@ internal class IsolatedWorldArticleBridge private constructor(
     private var documentFrame:RenderIr?=null
     fun captureDocument(done:(WorldState)->Unit) {
         val g=current()
-        if(g?.loadedDocument!=true || g.route.destination.route!=HARW_LOCAL_ROUTE || planBounds!=null || documentPlan ||
+        if(g?.loadedDocument!=true || !wholeDocumentRoute(g.route.destination.route) || planBounds!=null || documentPlan ||
             state!=WorldState.Ready || sections!=0 || g.navigation!=navigation || g.surface.surfaceRef!=surfaceRef || g.url!=url)
             return done(WorldState.Stale)
         documentPlan=true;bound=g
@@ -711,8 +712,10 @@ internal fun permitsSiteUi(g:WorldGrant)=g.memory.through==null &&
     g.memory.binding.scope.kind==ScopeStore.Kind.Site && g.memory.binding.scope.id==g.origin
 
 internal const val PLAN_ROUTE="openai-chatgpt-plan"
+internal const val PLAN_DOCUMENT_ROUTE="openai-chatgpt-document"
 internal const val HARW_LOCAL_ROUTE="harw-app-local-translation"
-internal fun foregroundLiteralRoute(route:String?) = route==PLAN_ROUTE || route==HARW_LOCAL_ROUTE
+internal fun wholeDocumentRoute(route:String?)=route==HARW_LOCAL_ROUTE || route==PLAN_DOCUMENT_ROUTE
+internal fun foregroundLiteralRoute(route:String?) = route==PLAN_ROUTE || wholeDocumentRoute(route)
 
 // Measured in physical pixels in the same window. Round inward, leave an
 // additional safety margin and reject clipping or a covered page.

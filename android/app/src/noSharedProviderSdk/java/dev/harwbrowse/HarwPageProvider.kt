@@ -8,6 +8,6 @@ internal object HarwPageProvider {
     suspend fun selectedChat(context:Context):HarwPageChoice? = null
     suspend fun prepareChat(context:Context,prompt:String):HarwChatPermit? = null
     suspend fun selected(context:Context):HarwPageChoice? = null
-    suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr):HarwDocumentPermit? = null
+    suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr,choice:HarwPageChoice,owner:ChatGptProvider?):HarwDocumentPermit? = null
     suspend fun prepare(context:Context,source:String,target:String,ir:RenderIr):HarwPagePermit? = null
 }

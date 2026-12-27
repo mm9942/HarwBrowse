@@ -93,7 +93,8 @@ internal fun ChatGptStatus.accountSnapshot(
         validUntilElapsedMs = if (linked && canTranslate) grantUntilElapsedMs else 0L,
         localPreviewOnly = linked && !canTranslate,
         models = if (linked) models.map { TranslationModel(it.slug, it.displayName) } else emptyList(),
-        issue = notice, welcomePending = linked && !welcomeSeen
+        issue = notice, welcomePending = linked && !welcomeSeen,
+        accountRef=if(linked && canTranslate) accountRef else null
     )
 }
 

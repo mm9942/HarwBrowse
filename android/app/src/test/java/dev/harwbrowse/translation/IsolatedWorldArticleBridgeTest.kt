@@ -80,6 +80,10 @@ class IsolatedWorldArticleBridgeTest {
         check(!WorldPolicy.matches(document,local,true))
         check(!WorldPolicy.allowed(grant.copy(loadedDocument=true)))
         check(!WorldPolicy.allowed(document.copy(route=document.route.copy(destination=document.route.destination.copy(route=PLAN_ROUTE)))))
+        val external=document.copy(route=document.route.copy(destination=document.route.destination.copy(route=PLAN_DOCUMENT_ROUTE)))
+        check(WorldPolicy.allowed(external))
+        check(!WorldPolicy.allowed(external.copy(loadedDocument=false)))
+        check(!WorldPolicy.matches(document,external,false))
     }
 
     @Test fun dataCannotSelectExecutableCode() {

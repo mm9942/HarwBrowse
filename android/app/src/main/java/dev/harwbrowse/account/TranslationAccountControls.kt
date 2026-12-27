@@ -44,12 +44,12 @@ internal fun rememberTranslationAccount(
 }
 
 @Composable
-private fun TranslationAccount.currentStatus(): AccountStatus {
+private fun TranslationAccount.currentStatus(route:TranslationProvider=provider): AccountStatus {
     val accounts by owner.accounts.collectAsState()
-    val current = accounts[provider] ?: AccountStatus()
+    val current = accounts[route] ?: AccountStatus()
     // Repaint even when the owner has emitted nothing since the last successful check.
-    var expired by remember(provider, current) { mutableStateOf(current.expired(SystemClock.elapsedRealtime())) }
-    LaunchedEffect(provider, current) {
+    var expired by remember(route, current) { mutableStateOf(current.expired(SystemClock.elapsedRealtime())) }
+    LaunchedEffect(route, current) {
         if (current.phase == LinkPhase.Linked && current.translationApproved && !expired) {
             delay((current.validUntilElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0))
             expired = true
@@ -59,17 +59,20 @@ private fun TranslationAccount.currentStatus(): AccountStatus {
 }
 
 @Composable
-internal fun TranslationAccountSettings(account: TranslationAccount) {
-    val provider = account.provider
-    val status = account.currentStatus()
+internal fun TranslationAccountSettings(account: TranslationAccount,commonCatalogue:Boolean=false) {
+    val provider = if(commonCatalogue) TranslationProvider.ChatGPT else account.provider
+    val status = account.currentStatus(provider)
+    LaunchedEffect(account,commonCatalogue){if(commonCatalogue)account.select(TranslationProvider.ChatGPT)}
     val now = SystemClock.elapsedRealtime()
     fun allowed(action: AccountAction) = status.allows(provider, action, now)
     fun act(action: AccountAction) = account.request(provider, status.revision, action)
     var confirm by remember(provider, status.revision) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Seitenübersetzung", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        ProviderList(account, status.canChangeProvider)
-        HorizontalDivider()
+        if(!commonCatalogue) {
+            Text("Seitenübersetzung", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            ProviderList(account, status.canChangeProvider)
+            HorizontalDivider()
+        }
         Text(provider.label, style = MaterialTheme.typography.titleSmall)
         if(provider==TranslationProvider.OpenAiApi) {
             Text("Eigener Zugang für die direkte Seitenübersetzung. Die Abrechnung erfolgt über das gewählte API-Projekt.")
@@ -124,7 +127,7 @@ internal fun TranslationAccountSettings(account: TranslationAccount) {
             OutlinedButton({ act(AccountAction.Discover) }) {
                 Text(if (status.models.isEmpty()) "Modelle laden" else "Modelle aktualisieren")
             }
-            ModelList(account, status)
+            if(!commonCatalogue)ModelList(account, status)
         }
         if (allowed(AccountAction.SwitchAccount)) TextButton({ act(AccountAction.SwitchAccount) }) {
             Text("Anderes Konto wählen")
@@ -134,7 +137,8 @@ internal fun TranslationAccountSettings(account: TranslationAccount) {
     if (confirm && allowed(AccountAction.Disconnect)) {
         AlertDialog(onDismissRequest = { confirm = false },
             title = { Text("Verbindung zu ${provider.label} trennen?") },
-            text = { Text("Die Modellauswahl für dieses Konto wird aufgehoben.") },
+            text = { Text(if(commonCatalogue)"Die Verbindung wird lokal entfernt. Gespeicherte Modellreferenzen sind ohne das verifizierte Konto nicht ausführbar."
+                else "Die Modellauswahl für dieses Konto wird aufgehoben.") },
             confirmButton = { TextButton({ confirm = false; act(AccountAction.Disconnect) }) { Text("Trennen") } },
             dismissButton = { TextButton({ confirm = false }) { Text("Abbrechen") } })
     } else if (allowed(AccountAction.DismissWelcome)) {
@@ -143,6 +147,25 @@ internal fun TranslationAccountSettings(account: TranslationAccount) {
             text = { Text(if (status.localPreviewOnly) "Du kannst Modelle auswählen. Der Seitenversand ist gesperrt."
                 else "Freigegebene Anfragen nutzen deinen ChatGPT-Tarif. In den ChatGPT-Einstellungen kannst du deine Nutzung verwalten.") },
             confirmButton = { TextButton({ act(AccountAction.DismissWelcome) }) { Text("Weiter") } })
+    }
+}
+
+/** One common role catalogue. The owner supplies only verified model IDs and
+ * the device-local opaque account alias; no external credentials cross the SDK. */
+@Composable
+internal fun BrowserProviderSettings(account:TranslationAccount) {
+    val state=account.currentStatus(TranslationProvider.ChatGPT)
+    val ref=state.accountRef
+    val models=state.catalog(SystemClock.elapsedRealtime()).map{it.slug}
+    val external=if(ref!=null && state.eligible(SystemClock.elapsedRealtime()) && models.isNotEmpty())
+        listOf(dev.harw.mobile.AppExternalProvider("chatgpt-plan",ref,"ChatGPT",models,
+            setOf(dev.harw.mobile.AppProviderRole.TRANSLATION))) else emptyList()
+    dev.harw.mobile.HarwAppProviderSettings(externalProviders=external) {
+        Card(Modifier.fillMaxWidth(),shape=androidx.compose.foundation.shape.RoundedCornerShape(22.dp)) {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                TranslationAccountSettings(account,commonCatalogue=true)
+            }
+        }
     }
 }
 

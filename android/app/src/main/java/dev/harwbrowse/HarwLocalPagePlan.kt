@@ -21,7 +21,7 @@ import java.util.UUID
 
 /** Small presentation contract; the SDK build variant delegates to Harwness
  * rather than creating API clients or reading raw credentials in HarwBrowse. */
-internal data class HarwPageChoice(val provider:String,val model:String)
+internal data class HarwPageChoice(val provider:String,val model:String,val accountRef:String?=null)
 internal data class HarwPageReview(val choice:HarwPageChoice,val endpoint:String,val count:Int,val outputLimit:Int)
 internal interface HarwPagePermit:AutoCloseable {
     val review:HarwPageReview
@@ -32,7 +32,7 @@ internal interface HarwPagePermit:AutoCloseable {
 internal data class HarwDocumentReview(val choice:HarwPageChoice,val endpoint:String,val count:Int,val requests:Int,val inputBytes:Int,val reservedOutputTokens:Int)
 internal interface HarwDocumentPermit:AutoCloseable {
     val review:HarwDocumentReview
-    suspend fun execute(fresh:RenderIr):List<String>
+    suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String>
     fun cancel()
 }
 
@@ -52,7 +52,7 @@ internal fun loadedDocumentLeaseCurrent(closed:Boolean, sameSurface:Boolean, cur
 
 internal class HarwLocalPagePlan private constructor(
     private val tab:Tab, private val choice:HarwPageChoice, override val grant:WorldGrant,
-    private val until:Long
+    private val until:Long,private val externalOwner:ChatGptProvider?,private val externalRevision:Long?
 ):ForegroundPageReview {
     private var closed=false
     private var submitted=false
@@ -65,20 +65,26 @@ internal class HarwLocalPagePlan private constructor(
 
     companion object {
         /** Explicit same-document public rendering scope, not an agent or crawler. */
-        fun start(tab:Tab, choice:HarwPageChoice,target:Target, panelTop:Int):HarwLocalPagePlan? {
+        fun start(tab:Tab, choice:HarwPageChoice,target:Target, panelTop:Int,externalOwner:ChatGptProvider?=null):HarwLocalPagePlan? {
             if(!tab.sheet || !tab.pagePrepared || !tab.currentArticle(tab.address) ||
                 !ArticleApproval.foregroundEligibleUrl(tab.address,tab.origin)) return null
             // Establish the visible foreground at admission; geometry is not
             // an ongoing authorization dimension for a whole-document grant.
             PageWindow.read(tab,panelTop) ?: return null
+            val external=choice.accountRef?.let {ref->
+                if(choice.provider!="chatgpt-plan")return null
+                externalOwner?.status()?.takeIf{it.canTranslate&&it.accountRef==ref&&it.models.any {m->m.slug==choice.model}}
+                    ?:return null
+            }
             fun nonce()=UUID.randomUUID().toString()
-            val route=TranslationRoute(Destination(nonce(),HARW_LOCAL_ROUTE,choice.model,nonce()),target,Usage(1,4096,0))
+            val route=TranslationRoute(Destination(nonce(),if(external==null)HARW_LOCAL_ROUTE else PLAN_DOCUMENT_ROUTE,
+                choice.model,nonce()),target,Usage(1,4096,0))
             val memory=ScopeStore.Key(ScopeStore.Binding(ScopeStore.Scope("normal",ScopeStore.Kind.Site,tab.origin),
                 "und",target.code))
             val grant=WorldGrant(nonce(),tab.address,tab.origin,tab.slot,nonce(),tab.slot.revision,memory,route,
                 publicArticle=true,scriptsAllowed=tab.scripts,privacyAllows=tab.currentArticle(tab.address),
                 captureAllowed=true,shareWithPage=true,restoreAllowed=true,loadedDocument=true)
-            val run=HarwLocalPagePlan(tab,choice,grant,SystemClock.elapsedRealtime()+180000L)
+            val run=HarwLocalPagePlan(tab,choice,grant,SystemClock.elapsedRealtime()+180000L,externalOwner,external?.revision)
             if(!tab.bindPlan(run)) {run.close(); return null}
             return run
         }
@@ -87,6 +93,11 @@ internal class HarwLocalPagePlan private constructor(
     override fun current():WorldGrant? {
         if(!loadedDocumentLeaseCurrent(closed,tab.slot===grant.surface,tab.currentArticle(grant.url),
                 tab.sheet,SystemClock.elapsedRealtime(),until,restoredOnly)) return null
+        if(!restoredOnly && choice.accountRef!=null) {
+            val status=externalOwner?.status() ?:return null
+            if(!status.canTranslate||status.revision!=externalRevision||status.accountRef!=choice.accountRef||
+                status.models.none{it.slug==choice.model})return null
+        }
         return if(restoredOnly) grant.copy(captureAllowed=false,shareWithPage=false) else grant
     }
     override fun moved(top:Int?) {
@@ -121,7 +132,7 @@ internal class HarwLocalPagePlan private constructor(
         check(transition {bridge.captureDocument(it)}==WorldState.Review)
         check(tab.article===bridge && current()==grant)
         val shown=checkNotNull(bridge.reviewedDocument())
-        val pending=checkNotNull(HarwPageProvider.prepareDocument(tab.view.context.applicationContext,"und",grant.route.target.code,shown))
+        val pending=checkNotNull(HarwPageProvider.prepareDocument(tab.view.context.applicationContext,"und",grant.route.target.code,shown,choice,externalOwner))
         try {
             check(current()==grant && tab.article===bridge && pending.review.choice==choice &&
                 pending.review.count==shown.slots.size && pending.review.requests>0)
@@ -136,7 +147,10 @@ internal class HarwLocalPagePlan private constructor(
         val bridge=checkNotNull(tab.article);val native=checkNotNull(permit)
         try {
             repeat(2){check(current()==grant && tab.article===bridge && transition{bridge.verifyDocument(shown,it)}==WorldState.Review)}
-            val values=native.execute(shown)
+            val values=native.execute(shown) {
+                current()==grant && tab.article===bridge &&
+                    transition{bridge.verifyDocument(shown,it)}==WorldState.Review
+            }
             currentCoroutineContext().ensureActive()
             check(current()==grant && tab.article===bridge && values.size==shown.slots.size)
             check(transition {bridge.applyDocument(shown,values,it)}==WorldState.Applied)
@@ -146,7 +160,7 @@ internal class HarwLocalPagePlan private constructor(
     }
 }
 
-@Composable internal fun BoxScope.HarwLocalPagePanel(tab:Tab,choice:HarwPageChoice,target:Target,dismiss:()->Unit) {
+@Composable internal fun BoxScope.HarwLocalPagePanel(tab:Tab,choice:HarwPageChoice,target:Target,dismiss:()->Unit,externalOwner:ChatGptProvider?=null) {
     var top by remember {mutableStateOf(-1)}
     var run by remember {mutableStateOf<HarwLocalPagePlan?>(null)}
     var task by remember {mutableStateOf<Job?>(null)}
@@ -168,7 +182,7 @@ internal class HarwLocalPagePlan private constructor(
     LaunchedEffect(top) {
         if(top>0 && !attempted && active==null) {
             attempted=true
-            val owner=HarwLocalPagePlan.start(tab,choice,target,top)
+            val owner=HarwLocalPagePlan.start(tab,choice,target,top,externalOwner)
             if(owner==null) status="Seite nicht freigegeben."
             else {
                 run=owner
@@ -204,6 +218,8 @@ internal class HarwLocalPagePlan private constructor(
                 active?.review?.let {r->
                     Text("${r.count} Textbausteine · ${r.requests} Modellanfrage"+if(r.requests==1)"" else "n",style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
                     Text("Anbieter: ${r.endpoint}. Nur IR-Text; keine neuen Website-Aufrufe. Kosten möglich.",style=MaterialTheme.typography.bodySmall)
+                    if(choice.accountRef!=null)Text("Nutzt deinen ChatGPT-Tarif. Das Ausgabelimit wird lokal geprüft und ist keine Kostengarantie.",
+                        style=MaterialTheme.typography.bodySmall)
                 }
                 if(active?.incomplete==true)Text("Die geladene Seite überschreitet das begrenzte Inventar.",style=MaterialTheme.typography.bodySmall)
                 if(ArticleApproval.requiresForegroundReview(tab.address))

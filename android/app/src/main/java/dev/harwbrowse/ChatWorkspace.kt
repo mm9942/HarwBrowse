@@ -21,9 +21,10 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 
 @Composable
-internal fun ChatApi(session:Session) {
+internal fun ChatApi(session:Session,account:dev.harwbrowse.account.TranslationAccount?=null) {
     Text("Das Chat-Modell wird in derselben Anbieter-Verwaltung wie die Übersetzung gewählt.",style=MaterialTheme.typography.bodySmall)
-    dev.harw.mobile.HarwAppProviderSettings()
+    if(account==null)dev.harw.mobile.HarwAppProviderSettings()
+    else dev.harwbrowse.account.BrowserProviderSettings(account)
 }
 
 @Composable
@@ -47,7 +48,7 @@ private fun ChatLayout(mini:Boolean,content:@Composable ColumnScope.(Boolean,Boo
 
 @Composable
 internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, openTabs:()->Unit, chooseSize:((PanelSize)->Unit)?=null,
-    closeChat:()->Unit=close,compactFallback:Boolean=false,panel:(()->Unit)?) {
+    closeChat:()->Unit=close,compactFallback:Boolean=false,account:dev.harwbrowse.account.TranslationAccount?=null,panel:(()->Unit)?) {
     val chat=session.current
     val c=MaterialTheme.colorScheme
     val mini=panel==null
@@ -145,7 +146,7 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                             MenuRow("back","Abbrechen") {session.pane=""}
                         }
                         "draft" -> DraftControls(session)
-                        "api" -> ChatApi(session)
+                        "api" -> ChatApi(session,account)
                         else -> {
                             if(empty) {
                                 Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,

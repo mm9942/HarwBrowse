@@ -5,6 +5,8 @@ import dev.harw.mobile.HarwLocalTranslation
 import dev.harw.mobile.HarwLocalPageTranslation
 import dev.harw.mobile.HarwLocalDocumentTranslation
 import dev.harw.mobile.HarwLocalChat
+import dev.harw.mobile.HarwExternalDocumentTranslation
+import dev.harw.mobile.AppProviderRole
 import dev.harwbrowse.translation.RenderIr
 import dev.harwbrowse.translation.Semantic
 import uniffi.harw_mobile_ffi.LocalPageFrame
@@ -14,8 +16,12 @@ import uniffi.harw_mobile_ffi.LocalPageRole
 /** Live WebView projection adapter. Harwness owns the shared Rust IR compiler,
  * provider admission and model dispatch. Renderer IDs remain local. */
 internal object HarwPageProvider {
-    suspend fun selected(context:Context):HarwPageChoice? =
-        HarwLocalTranslation.selected(context)?.let { HarwPageChoice(it.provider,it.model) }
+    suspend fun selected(context:Context):HarwPageChoice? {
+        val external=HarwExternalDocumentTranslation.selected(context,AppProviderRole.TRANSLATION)
+        return if(external!=null)HarwPageChoice(external.provider,external.model,external.accountRef)
+        else HarwLocalTranslation.selected(context)?.let { HarwPageChoice(it.provider,it.model) }
+    }
+
 
     private fun role(value:Semantic)=when(value) {
         Semantic.Menu->LocalPageRole.MENU
@@ -49,15 +55,17 @@ internal object HarwPageProvider {
             }
         } catch(e:Throwable) {native.close();throw e}
     }
-    suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr):HarwDocumentPermit? {
+    suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr,
+                                choice:HarwPageChoice,owner:ChatGptProvider?):HarwDocumentPermit? {
+        if(choice.accountRef!=null)return prepareExternalDocument(context,source,target,ir,choice,owner)
         val native=HarwLocalDocumentTranslation.prepare(context,source,target,frame(ir))
         return try {
             check(native.review.sourceLocale==source && native.review.targetLocale==target)
             object:HarwDocumentPermit {
                 override val review=HarwDocumentReview(HarwPageChoice(native.review.provider,native.review.model),native.review.endpoint,
                     native.review.valuesCount.toInt(),native.review.plannedRequests.toInt(),native.review.totalInputBytes.toInt(),native.review.reservedOutputTokens.toInt())
-                override suspend fun execute(fresh:RenderIr):List<String> {
-                    check(fresh==ir)
+                override suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String> {
+                    check(fresh==ir && verify())
                     val patches=native.executeConfirmed(frame(fresh)).patches
                     check(patches.size==ir.slots.size && patches.zip(ir.slots).all {(result,slot)->
                         result.id==slot.id.toULong() && result.group==slot.group.toULong() && result.role==role(slot.semantic)})
@@ -67,6 +75,46 @@ internal object HarwPageProvider {
                 override fun close()=native.close()
             }
         } catch(e:Throwable){native.close();throw e}
+    }
+
+    private suspend fun prepareExternalDocument(context:Context,source:String,target:String,ir:RenderIr,
+                                               choice:HarwPageChoice,owner:ChatGptProvider?):HarwDocumentPermit? {
+        if(choice.provider!="chatgpt-plan"||choice.accountRef==null||owner==null)return null
+        val lease=owner.externalLease(choice.accountRef,choice.model) ?:return null
+        val native=try{HarwExternalDocumentTranslation.prepare(context,
+            HarwExternalDocumentTranslation.Companion.Choice(choice.provider,choice.accountRef,choice.model),
+            source,target,frame(ir))}catch(e:Throwable){owner.retireExternal(lease);throw e}
+        return try{
+            val reviewed=native.review
+            check(reviewed.provider==choice.provider&&reviewed.account==choice.accountRef&&reviewed.model==choice.model&&
+                reviewed.sourceLocale==source&&reviewed.targetLocale==target&&owner.externalLive(lease))
+            object:HarwDocumentPermit {
+                override val review=HarwDocumentReview(choice,"ChatGPT · Responses",reviewed.valuesCount.toInt(),
+                    reviewed.plannedRequests.toInt(),reviewed.totalInputBytes.toInt(),reviewed.reservedOutputTokens.toInt())
+                override suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String>{
+                    check(fresh==ir)
+                    val frozen=frame(fresh)
+                    for(index in 0 until review.requests) {
+                        check(verify()&&owner.externalLive(lease))
+                        val batch=native.takeConfirmedBatch(frozen,index.toUInt())
+                        // No source URL, renderer ID, credentials or other input
+                        // is passed to the account: only the shared IR payload.
+                        val answer=owner.externalResponse(lease,batch.inputJson,batch.instruction,batch.outputLimit.toInt()){
+                            native.isCurrent(frozen)
+                        }
+                        check(verify()&&owner.externalLive(lease))
+                        native.acceptBatch(frozen,index.toUInt(),answer.text,answer.outputTokens.toULong())
+                    }
+                    check(verify()&&owner.externalLive(lease))
+                    val patches=native.finishConfirmed(frozen)
+                    check(patches.size==ir.slots.size&&patches.zip(ir.slots).all{(result,slot)->
+                        result.id==slot.id.toULong()&&result.group==slot.group.toULong()&&result.role==role(slot.semantic)})
+                    return patches.map{it.value}
+                }
+                override fun cancel(){owner.retireExternal(lease);native.cancel()}
+                override fun close(){owner.retireExternal(lease);native.close()}
+            }
+        }catch(e:Throwable){owner.retireExternal(lease);native.close();throw e}
     }
 
     suspend fun selectedChat(context:Context):HarwPageChoice? = HarwLocalChat.selected(context)?.let{HarwPageChoice(it.provider,it.model)}

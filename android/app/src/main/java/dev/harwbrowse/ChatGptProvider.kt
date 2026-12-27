@@ -17,6 +17,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.HttpsURLConnection
+import org.json.JSONObject
+import org.json.JSONArray
 
 internal enum class ChatGptPhase { UNAVAILABLE, DISCONNECTED, CONNECTING, CONNECTED, EXPIRED, REVOKED }
 internal enum class ChatGptSignOut { CONFIRMED, LOCAL_ONLY, STORAGE_FAILED, UNAVAILABLE }
@@ -26,7 +30,9 @@ internal data class ChatGptStatus(
     // Local projection revision only. The owner compares snapshots across resume.
     val revision: Long = 0,
     // Stable elapsed-clock ceiling derived by the authenticated provider, never by UI.
-    val grantUntilElapsedMs: Long = 0
+    val grantUntilElapsedMs: Long = 0,
+    // Local HMAC alias, never a service subject or access/refresh token.
+    val accountRef: String? = null
 ) {
     val canTranslate: Boolean get() = phase == ChatGptPhase.CONNECTED &&
         models.isNotEmpty() && grantUntilElapsedMs > 0 &&
@@ -35,6 +41,19 @@ internal data class ChatGptStatus(
 
 // Token exchange already caps service lifetime at one day. Bind a monotonic
 // ceiling once when the exact credential and model catalog are verified.
+internal fun opaquePlanAccount(seed:ByteArray,client:String,subject:String):String {
+    require(seed.size==32 && client.isNotBlank() && subject.isNotBlank())
+    val mac=javax.crypto.Mac.getInstance("HmacSHA256")
+    mac.init(javax.crypto.spec.SecretKeySpec(seed,"HmacSHA256"))
+    mac.update("harwbrowse.external-account.v1".encodeToByteArray())
+    for(field in listOf(client,subject)) {
+        val bytes=field.encodeToByteArray()
+        mac.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+        mac.update(bytes);bytes.fill(0)
+    }
+    return mac.doFinal().joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+}
+
 internal fun planGrantDeadline(expires: Long, now: Long, elapsed: Long): Long {
     if (now < 0 || elapsed < 0 || expires <= now) return 0
     val seconds = expires - now
@@ -73,6 +92,9 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
             (v.size == 3 || (v.size == 4 && v[3] == "reauthorize")) && v[0].startsWith("urn:uuid:") && v[0].length == 45 &&
                 (isSiwcClientId(v[1]) || (v[1].isEmpty() && v[2].isEmpty())) && v[2].length <= 1024
         }
+        private val accountSeed=LocalVault("harw.normal.siwc.account-alias.v1") { v ->
+            v.size==1 && v[0].matches(Regex("[0-9a-f]{64}"))
+        }
         private val vault = LocalVault("harw.normal.siwc.grant.v1") {
             runCatching { Credentials.decode(it) }.isSuccess
         }
@@ -83,6 +105,8 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
     private val lock = Mutex()
     private val signingOut = AtomicBoolean()
     @Volatile private var activeCall: PlanPageApproval.PlanCall? = null
+    private val externalEpoch=AtomicLong()
+    private val activeExternalAbort=AtomicReference<(() -> Unit)?>()
     // A catalog is valid only with its exact verified registration AND access token.
     // Keep no token or account identifier in the UI projection or local compiler route.
     private fun catalogPin(record: Credentials): ByteArray {
@@ -96,9 +120,20 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
         return digest.digest()
     }
 
+    private fun externalAccountRef(context:Context,account:Credentials):String {
+        val record=checkNotNull(accountSeed.read(context))
+        val seed=if(record.isEmpty()) {
+            val value=ByteArray(32).also{java.security.SecureRandom().nextBytes(it)}
+            val encoded=value.joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+            try{check(accountSeed.save(context,listOf(encoded)));value}catch(e:Throwable){value.fill(0);throw e}
+        }else record.single().chunked(2).map{it.toInt(16).toByte()}.toByteArray()
+        return try{opaquePlanAccount(seed,account.client,account.subject)}finally{seed.fill(0)}
+    }
+
     private class State(val phase: ChatGptPhase, val expires: Long = 0,
                         val models: List<PlanModel> = emptyList(), val session: String = id(),
-                        val revision: Long = revisions.incrementAndGet(), val catalogPin: ByteArray? = null) {
+                        val revision: Long = revisions.incrementAndGet(), val catalogPin: ByteArray? = null,
+                        val accountRef:String?=null) {
         val grantUntilElapsedMs = if (catalogPin != null && models.isNotEmpty())
             planGrantDeadline(expires, now(), SystemClock.elapsedRealtime()) else 0L
     }
@@ -118,7 +153,9 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
             app != null && phase != ChatGptPhase.CONNECTING && phase != ChatGptPhase.DISCONNECTED,
             if (phase == ChatGptPhase.CONNECTED) seen.models.toList() else emptyList(), seen.revision,
             if (app != null && phase == ChatGptPhase.CONNECTED && seen.catalogPin != null)
-                seen.grantUntilElapsedMs else 0L)
+                seen.grantUntilElapsedMs else 0L,
+            if(phase==ChatGptPhase.CONNECTED && seen.catalogPin!=null && seen.models.isNotEmpty())
+                seen.accountRef else null)
     }
 
     private fun record(context: Context): Credentials? {
@@ -239,7 +276,8 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
             if (status().phase == ChatGptPhase.CONNECTED) {
                 val discovered = catalog(account)
                 currentCoroutineContext().ensureActive()
-                state = State(ChatGptPhase.CONNECTED, account.expiry, discovered, catalogPin = catalogPin(account))
+                state = State(ChatGptPhase.CONNECTED, account.expiry, discovered,
+                    catalogPin = catalogPin(account),accountRef=if(discovered.isNotEmpty())externalAccountRef(context,account)else null)
             }
         } catch (e: CancellationException) { throw e }
         catch (_: PlanUnauthorized) { requireLogin(context) }
@@ -283,6 +321,77 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
     fun clearSelection() {
         selection = null
         activeCall?.abort()
+        externalEpoch.incrementAndGet()
+        activeExternalAbort.getAndSet(null)?.invoke()
+    }
+
+    /** Exact account owner + catalogue revision. This is not a request approval;
+     * callers must separately obtain consent and a native one-shot batch. */
+    internal class ExternalLease internal constructor(
+        internal val owner:ChatGptProvider,internal val accountRef:String,internal val model:String,
+        internal val revision:Long,internal val epoch:Long
+    )
+
+    fun externalLease(accountRef:String,model:String):ExternalLease? {
+        val seen=status()
+        if(lock.isLocked||!seen.canTranslate||seen.accountRef!=accountRef||seen.models.none{it.slug==model})return null
+        clearSelection()
+        return ExternalLease(this,accountRef,model,seen.revision,externalEpoch.get()).takeIf(::externalLive)
+    }
+    fun externalLive(lease:ExternalLease):Boolean {
+        val seen=status()
+        return lease.owner===this && lease.epoch==externalEpoch.get() && seen.revision==lease.revision &&
+            seen.canTranslate && seen.accountRef==lease.accountRef && seen.models.any{it.slug==lease.model}
+    }
+    fun retireExternal(lease:ExternalLease) {
+        if(lease.owner===this && externalEpoch.compareAndSet(lease.epoch,lease.epoch+1)) {
+            activeExternalAbort.getAndSet(null)?.invoke()
+        }
+    }
+
+    /** Send exactly one previously compiled payload from the native IR owner.
+     * The browser never lends credentials to the compiler, renderer or model.
+     * An interrupted/uncertain transmission is never automatically repeated. */
+    suspend fun externalResponse(lease:ExternalLease,input:String,instruction:String,outputLimit:Int,
+                                 nativeCurrent:()->Boolean):CompletedPlanText=withContext(Dispatchers.IO) {
+        val context=checkNotNull(app)
+        check(input.isNotBlank()&&input.encodeToByteArray().size<=192*1024&&
+            instruction.length in 1..4096 && outputLimit in 1..65536)
+        check(lock.tryLock())
+        val stopped=AtomicBoolean(false)
+        val socket=AtomicReference<HttpsURLConnection?>()
+        val abort:()->Unit={
+            stopped.set(true)
+            socket.get()?.let{conn->Dispatchers.IO.asExecutor().execute{runCatching{conn.disconnect()}}}
+        }
+        try {
+            val currentState=state
+            val job=currentCoroutineContext().job
+            fun admit(){
+                job.ensureActive()
+                check(!stopped.get()&&state===currentState&&externalLive(lease)&&nativeCurrent())
+            }
+            admit()
+            val account=checkNotNull(record(context))
+            check(checkNotNull(registration.read(context)).size==3 && hasPlan(account.scope) &&
+                account.expiry==currentState.expires &&
+                MessageDigest.isEqual(checkNotNull(currentState.catalogPin),catalogPin(account)))
+            check(activeExternalAbort.compareAndSet(null,abort))
+            val body=JSONObject().put("model",lease.model).put("stream",true).put("store",false)
+                .put("instructions",instruction)
+                .put("input",JSONArray().put(JSONObject().put("role","user").put("content",input))).toString()
+            check(!body.contains(account.access)&&!body.contains(account.refresh)&&!body.contains(account.identity))
+            val result=suspendCancellableCoroutine<CompletedPlanText>{continuation->
+                continuation.invokeOnCancellation{abort()}
+                continuation.resumeWith(runCatching{
+                    val stream=postPlanResponse(account.access,body.encodeToByteArray(),{socket.set(it)},::admit,::admit)
+                    completedPlanText(stream,lease.model,outputLimit.toLong())
+                })
+            }
+            admit()
+            result
+        }catch(e:PlanUnauthorized){requireLogin(context);throw e}
+        finally{activeExternalAbort.compareAndSet(abort,null);lock.unlock()}
     }
 
     private var spentStamp: String? = null

@@ -80,6 +80,13 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             catch(e:CancellationException) {throw e} catch(_:Exception) {null}
         localLoading=false
     }
+    val accountStatuses by account.owner.accounts.collectAsState()
+    val externalStatus=provider.status()
+    val externalAccount=accountStatuses[TranslationProvider.ChatGPT]
+    fun available(choice:HarwPageChoice)=choice.accountRef==null||
+        (choice.provider=="chatgpt-plan"&&externalStatus.canTranslate&&externalStatus.accountRef==choice.accountRef&&
+            externalAccount!=null&&externalAccount.accountRef==choice.accountRef&&externalAccount.eligible(android.os.SystemClock.elapsedRealtime())&&
+            externalStatus.models.any{it.slug==choice.model})
     val inProgress=running!=null
     fun stop() {
         dropTerms()
@@ -119,7 +126,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         return
     }
     requestedLocal?.let { choice ->
-        HarwLocalPagePanel(tab,choice,target,::hide)
+        HarwLocalPagePanel(tab,choice,target,::hide,provider)
         return
     }
     val reviewedChoice=requested
@@ -130,7 +137,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     fun approvePage() {
         if(tab.paired!=null || tab.pairedRunning) return
         if(localMode) {
-            val native=localChoice ?: return
+            val native=localChoice?.takeIf(::available) ?: return
             if(bridge==null && !inProgress && tab.pagePrepared && tab.slot===slot && tab.address==url &&
                 tab.currentArticle(url) && ArticleApproval.foregroundEligibleUrl(url,origin)) {
                 dropTerms(); requestedLocal=native
@@ -200,6 +207,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             else ArticleApproval.eligibleUrl(url,origin)) -> ArticleApproval.unavailableReason(url,origin)
         localMode && localLoading -> "Modell wird geprüft …"
         localMode && localChoice==null -> "Wähle unter Modelle → Übersetzung einen verfügbaren Anbieter und ein Modell."
+        localMode && localChoice?.let{!available(it)}==true -> "Das zugeordnete ChatGPT-Konto oder Modell ist nicht mehr verfügbar. Verbindung und Modelle prüfen."
         !localMode && !direct && planChoice==null -> "Keine Freigabe für den Seitenversand über diesen Anbieter."
         direct && !connected -> "Zugang und Modell in den Einstellungen auswählen."
         bridge==null && (!tab.pagePrepared || !tab.currentArticle(url)) ->
@@ -247,7 +255,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             ?.let { "Harw · $it" } ?: "Harw"
         tab.planModel!=null -> (if(tab.planIsHarwLocal) "Harwness · " else "ChatGPT · ")+tab.planModel
         tab.permission!=null -> "OpenAI · "+tab.permission?.initial?.route?.destination?.model
-        localMode -> localChoice?.let {"Harwness · ${it.provider} / ${it.model}"}
+        localMode -> localChoice?.let {if(it.accountRef==null)"Harwness · ${it.provider} / ${it.model}" else "ChatGPT · ${it.model}"}
         planChoice!=null -> "ChatGPT · "+planChoice.model
         connected -> "OpenAI · "+model
         else -> null

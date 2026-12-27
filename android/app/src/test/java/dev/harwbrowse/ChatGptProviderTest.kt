@@ -36,6 +36,21 @@ class ChatGptProviderTest {
         assertFalse(linked.copy(grantUntilElapsedMs = 0L).canTranslate)
     }
 
+    @Test fun externalAccountAliasIsLocalStableAndBoundToVerifiedAccount() {
+        val secret=ByteArray(32){(it+1).toByte()}
+        val first=opaquePlanAccount(secret,client,"fixture-subject")
+        assertTrue(first.matches(Regex("[0-9a-f]{64}")))
+        assertEquals(first,opaquePlanAccount(secret,client,"fixture-subject"))
+        assertNotEquals(first,opaquePlanAccount(secret,client,"other-subject"))
+        assertNotEquals(first,opaquePlanAccount(secret,"other-client","fixture-subject"))
+        assertNotEquals(first,opaquePlanAccount(ByteArray(32){9},client,"fixture-subject"))
+        val now=android.os.SystemClock.elapsedRealtime()
+        val snapshot=ChatGptStatus(ChatGptPhase.CONNECTED,false,true,listOf(PlanModel("fixture","Fixture")),1,now+1000,first)
+        assertEquals(first,snapshot.accountSnapshot(1,true,true).accountRef)
+        assertNull(snapshot.copy(phase=ChatGptPhase.EXPIRED).accountSnapshot(2,true,true).accountRef)
+        assertNull(ChatGptProvider().externalLease(first,"fixture"))
+    }
+
     @Test fun signInUsesTheNormalSystemBrowserTask() {
         val valid = android.net.Uri.parse("https://auth.openai.com/api/accounts/authorize?state=synthetic")
         val intent = dev.harwbrowse.account.externalSignInIntent(valid, "com.example.browser")

@@ -32,6 +32,7 @@ import dev.harwbrowse.translation.translateVisit
 import dev.harwbrowse.translation.WorldGrant
 import dev.harwbrowse.translation.WorldPolicy
 import dev.harwbrowse.translation.WorldState
+import dev.harwbrowse.translation.HARW_LOCAL_ROUTE
 import android.widget.Toast
 import dev.harwbrowse.tabs.TabLedger
 import dev.harwbrowse.translation.BridgeState
@@ -161,7 +162,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     fun viewportChanged() { planSession?.moved() }
     val planTarget get()=planSession?.grant?.route?.target
     val planModel get()=planSession?.grant?.route?.destination?.model
-    val planIsHarwLocal get()=planSession is HarwLocalPagePlan
+    val planIsHarwLocal get()=planSession?.grant?.route?.destination?.route==HARW_LOCAL_ROUTE
     private var standby by mutableStateOf<IsolatedWorldArticleBridge?>(null)
     // A successful local undo retires the isolated JS world. Remember only
     // the exact engine generation, never the old authority or page content.
@@ -1351,7 +1352,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize().padding(bottom=reserve)) {
                             if(!tab.sheet) ChatLayer(mode,session,scope,viewportWidth,viewportHeight,
                                 openTabs={dock=Dock.Tabs},hideBubble=modal || finding || tab.sheet ||
-                                    (mode==ChatView.Bubble && dock==Dock.Hidden)) {
+                                    (mode==ChatView.Bubble && dock==Dock.Hidden),account=account) {
                                 if(it==ChatView.Web) action("closeChat") else {mode=it;dismiss()}
                             }
                         }
@@ -1595,22 +1596,11 @@ class MainActivity : ComponentActivity() {
                         "login" -> BlockedFeature(Capability.LOGIN)
                         "extensions" -> BlockedFeature(Capability.EXTENSIONS)
                         "model" -> {
-                            dev.harw.mobile.HarwAppProviderSettings()
+                            BrowserProviderSettings(account)
                             HorizontalDivider()
                             Text("Seitenübersetzung",style=MaterialTheme.typography.titleLarge)
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                FilterChip(defaults.useHarwProvider,{defaults.useHarwProvider=true},{Text("Harwness")},Modifier.weight(1f))
-                                FilterChip(!defaults.useHarwProvider,{defaults.useHarwProvider=false},{Text("Andere Zugänge")},Modifier.weight(1f))
-                            }
-                            if(defaults.useHarwProvider) {
-                                Text("Verwendet das oben zugeordnete Übersetzungsmodell. Kein zweiter Login notwendig.",style=MaterialTheme.typography.bodyMedium)
-                            } else TranslationAccountSettings(account)
+                            Text("Verwendet ausschließlich die oben zugeordnete Funktion Übersetzung.",style=MaterialTheme.typography.bodyMedium)
                             TargetLanguagePicker(defaults.target) {defaults.target=it}
-                            if(!defaults.useHarwProvider && account.provider==TranslationProvider.OpenAiApi) {
-                                DirectPreferences(defaults,session)
-                                DirectProfileActions(applicationContext,defaults)
-                                PageProviderSettings(defaults,window)
-                            }
                             Text("Wähle auf der geöffneten Website „Seite übersetzen“. Jede Seite braucht deine Freigabe.")
                             Text("Geschützte Inhalte und werkübergreifende Glossare werden nicht unterstützt.")
                             if(BuildConfig.DEBUG) {
@@ -1620,7 +1610,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        "chat" -> {ChatApi(session);MenuRow("chat","Chat öffnen") {action("chat")}}
+                        "chat" -> {ChatApi(session,account);MenuRow("chat","Chat öffnen") {action("chat")}}
                     }
                 }
             }

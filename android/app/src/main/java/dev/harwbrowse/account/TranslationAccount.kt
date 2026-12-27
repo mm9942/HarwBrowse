@@ -53,7 +53,8 @@ internal data class AccountStatus(
     val issue: AccountIssue? = null,
     val welcomePending: Boolean = false,
     val signInStage: SiwcStage? = null,
-    val rejectedCallbacks: Int = 0
+    val rejectedCallbacks: Int = 0,
+    val accountRef:String?=null
 ) {
     val canChangeProvider: Boolean get() = phase != LinkPhase.InBrowser &&
         phase != LinkPhase.Verifying && phase != LinkPhase.Disconnecting
