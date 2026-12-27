@@ -1,4 +1,5 @@
 import java.io.File
+import java.nio.file.Files
 import java.security.KeyStore
 import java.security.MessageDigest
 plugins {
@@ -41,10 +42,36 @@ if (sharedSdk != null) {
         "source/dev/harw/mobile/WrappedKeyDomain.kt" to "6542391c5aac9365363393baba5606c326154851c165ce3619041551249b7420",
         "source/dev/harw/mobile/HarwLocalTranslation.kt" to "7824831b472a379eb1ae4d7cb71a0e98f14159195d5360eee8e59ef6e9005837",
     )
+    require(!Files.isSymbolicLink(sharedSdk.toPath())) { "Linked SDK root is not allowed" }
+    val actual = listOf("source", "uniffi", "jni").flatMap { root ->
+        val directory = sharedSdk.resolve(root)
+        require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath()))
+        directory.walkTopDown().onEnter {
+            require(!Files.isSymbolicLink(it.toPath())) { "Linked SDK directory: $root" }
+            true
+        }.filter { !it.isDirectory }.map {
+            require(it.isFile && !Files.isSymbolicLink(it.toPath())) { "Linked SDK input: $root" }
+            it.relativeTo(sharedSdk).invariantSeparatorsPath
+        }.toList()
+    }.toSet()
+    require(actual == expected.keys - "jna-5.17.0.aar") {
+        "Unexpected or missing common Harwness SDK source/native input"
+    }
     expected.forEach { (name, digest) ->
-        val bytes = sharedSdk.resolve(name).readBytes()
-        val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        check(actual == digest) { "Unverified common Harwness SDK input: $name" }
+        val input = sharedSdk.resolve(name)
+        require(input.isFile && !Files.isSymbolicLink(input.toPath()))
+        val hash = MessageDigest.getInstance("SHA-256")
+        input.inputStream().buffered().use { stream ->
+            val bytes = ByteArray(64 * 1024)
+            while (true) {
+                val n = stream.read(bytes)
+                if (n < 0) break
+                hash.update(bytes, 0, n)
+            }
+        }
+        check(hash.digest().joinToString("") { "%02x".format(it) } == digest) {
+            "Unverified common Harwness SDK input: $name"
+        }
     }
 }
 android {
