@@ -56,6 +56,15 @@ internal object HarwPageProvider {
             }
         } catch(e:Throwable) {native.close();throw e}
     }
+    private fun progress(value:uniffi.harw_mobile_ffi.DocumentProgress?):DocumentRunProgress? =
+        value?.let{DocumentRunProgress(it.tasks.map{row->DocumentTaskStatus(row.index.toInt(),row.firstLiteral.toInt(),row.lastLiteral.toInt(),
+            when(row.phase){
+                uniffi.harw_mobile_ffi.DocumentTaskPhase.PENDING->DocumentTaskPhase.Pending
+                uniffi.harw_mobile_ffi.DocumentTaskPhase.RUNNING->DocumentTaskPhase.Running
+                uniffi.harw_mobile_ffi.DocumentTaskPhase.VALIDATED->DocumentTaskPhase.Validated
+                uniffi.harw_mobile_ffi.DocumentTaskPhase.RETIRED->DocumentTaskPhase.Retired
+            })})}
+
     suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr,
                                 choice:HarwPageChoice,owner:ChatGptProvider?):HarwDocumentPermit? {
         if(choice.accountRef!=null)return prepareExternalDocument(context,source,target,ir,choice,owner)
@@ -64,7 +73,8 @@ internal object HarwPageProvider {
             check(native.review.sourceLocale==source && native.review.targetLocale==target)
             object:HarwDocumentPermit {
                 override val review=HarwDocumentReview(HarwPageChoice(native.review.provider,native.review.model),native.review.endpoint,
-                    native.review.valuesCount.toInt(),native.review.plannedRequests.toInt(),native.review.totalInputBytes.toInt(),native.review.reservedOutputTokens.toInt())
+                    native.review.valuesCount.toInt(),native.review.plannedRequests.toInt(),native.review.totalInputBytes.toInt(),native.review.reservedOutputTokens.toInt(),native.review.parallelism.toInt())
+                override fun progress()=HarwPageProvider.progress(native.progress())
                 override suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String> {
                     check(fresh==ir && verify())
                     val patches=native.executeConfirmed(frame(fresh)).patches
@@ -91,7 +101,8 @@ internal object HarwPageProvider {
                 reviewed.sourceLocale==source&&reviewed.targetLocale==target&&owner.externalLive(lease))
             object:HarwDocumentPermit {
                 override val review=HarwDocumentReview(choice,"ChatGPT · Responses",reviewed.valuesCount.toInt(),
-                    reviewed.plannedRequests.toInt(),reviewed.totalInputBytes.toInt(),reviewed.reservedOutputTokens.toInt())
+                    reviewed.plannedRequests.toInt(),reviewed.totalInputBytes.toInt(),reviewed.reservedOutputTokens.toInt(),reviewed.parallelism.toInt())
+                override fun progress()=HarwPageProvider.progress(native.progress())
                 override suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String>{
                     check(fresh==ir)
                     val frozen=frame(fresh)

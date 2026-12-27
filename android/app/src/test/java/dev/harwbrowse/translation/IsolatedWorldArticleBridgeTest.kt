@@ -31,6 +31,16 @@ class IsolatedWorldArticleBridgeTest {
         check(calls==2)
     }
 
+    @Test fun distinctNavigationChannelsCannotRemoveEachOthersListener() {
+        val one="HarwArticleSignal_"+"a".repeat(32)
+        val two="HarwArticleSignal_"+"b".repeat(32)
+        val first=WorldCode.forNavigation(url,"same-url",one)
+        val second=WorldCode.forNavigation(url,"same-url",two)
+        check(one in first && two !in first && two in second && one !in second)
+        check(first!=second)
+        check(runCatching {WorldCode.forNavigation(url,"same-url","HarwArticleSignal;alert(1)")}.isFailure)
+    }
+
     @Test fun handshakeAcceptsIsolatedSignalBeforeNativeUrlCommit() {
         // WebView.url may still identify the previous document when the exact
         // origin-scoped isolated world emits its document-start signal.

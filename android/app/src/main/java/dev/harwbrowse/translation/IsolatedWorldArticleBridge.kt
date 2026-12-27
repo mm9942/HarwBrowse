@@ -103,27 +103,33 @@ internal object WorldHandshake {
 // Document-start handshake only. No DOM walking, grant, model, text or network
 // traffic during normal navigation. A proxy cannot be used until bindCurrent.
 internal class IsolatedWorldArticleBridge private constructor(
-    private val view: WebView, private val active: () -> Boolean, private val current: () -> WorldGrant?
+    private val view: WebView, private val active: () -> Boolean, private val rendererUsable:()->Boolean,
+    private val current: () -> WorldGrant?
 ) {
     companion object {
-        private const val CHANNEL = "HarwArticleSignal"
         fun supported():Boolean = runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
         }.getOrDefault(false)
         fun prepare(view:WebView, target:String, originPin:String, active:()->Boolean,
-                    current:()->WorldGrant?):IsolatedWorldArticleBridge {
-            val bridge = IsolatedWorldArticleBridge(view, active, current)
-            if (!view.settings.javaScriptEnabled || view.settings.blockNetworkLoads ||
-                !dev.harwbrowse.ArticleApproval.foregroundEligibleUrl(target,originPin)) return bridge
+                    rendererUsable:()->Boolean,current:()->WorldGrant?):IsolatedWorldArticleBridge {
+            val bridge = IsolatedWorldArticleBridge(view, active, rendererUsable,current)
             try {
+                if(!rendererUsable()||!view.settings.javaScriptEnabled||view.settings.blockNetworkLoads||
+                    !dev.harwbrowse.ArticleApproval.foregroundEligibleUrl(target,originPin))return bridge
                 // This one feature covers isolated injection, listener and reply proxy.
                 // DOCUMENT_START_SCRIPT is the separate legacy page-world API.
                 if (!supported()) return bridge
-                val world = WebViewCompat.getExecutionWorld(view, "HarwArticleIsolatedV1")
+                // A distinct world/channel per navigation prevents deferred
+                // retirement of an old same-URL document from removing a
+                // newer listener or colliding with its non-configurable code.
+                val world = WebViewCompat.getExecutionWorld(view, bridge.worldName)
                 val origins = setOf(originPin)
-                WebViewCompat.addWebMessageListener(view, CHANNEL, origins, world) {
+                WebViewCompat.addWebMessageListener(view, bridge.signalName, origins, world) {
                         sender, message, origin, main, reply ->
                     if (sender !== view || !main || origin.toString() != originPin)
+                        return@addWebMessageListener
+                    if(!rendererUsable()){bridge.rendererGone();return@addWebMessageListener}
+                    if(bridge.state in setOf(WorldState.NativePanel,WorldState.Stale,WorldState.Restored,WorldState.Unknown))
                         return@addWebMessageListener
                     if (WorldCode.expired(message.data, bridge.key)) {
                         bridge.invalidate()
@@ -144,13 +150,13 @@ internal class IsolatedWorldArticleBridge private constructor(
                             bridge.ui.post {
                                 val old=bridge.handler ?: return@post
                                 bridge.handler=null
-                                try {old.remove()} catch(_:RuntimeException) {bridge.dispose(WorldState.NativePanel)}
+                                if(rendererUsable())try {old.remove()} catch(_:RuntimeException) {bridge.dispose(WorldState.NativePanel)}
                             }
                         }
                     }
                 }
-                bridge.removeListener = { WebViewCompat.removeWebMessageListener(view, world, CHANNEL) }
-                bridge.handler = WebViewCompat.addJavaScriptOnEvent(view, WorldCode.forNavigation(target,bridge.key),
+                bridge.removeListener = { WebViewCompat.removeWebMessageListener(view, world, bridge.signalName) }
+                bridge.handler = WebViewCompat.addJavaScriptOnEvent(view, WorldCode.forNavigation(target,bridge.key,bridge.signalName),
                     WebViewCompat.INJECTION_EVENT_DOCUMENT_START, origins, world)
                 bridge.state = WorldState.Waiting
             } catch (_: RuntimeException) {
@@ -219,6 +225,8 @@ internal class IsolatedWorldArticleBridge private constructor(
         }
     }
     private val key = UUID.randomUUID().toString()
+    private val signalName="HarwArticleSignal_"+key.replace("-","")
+    private val worldName="HarwArticleIsolatedV1_"+key.replace("-","")
     private var surfaceRef = ""
     private var navigation = ""
     private var url = ""
@@ -249,7 +257,13 @@ internal class IsolatedWorldArticleBridge private constructor(
         handler = null
         val remove = removeListener
         removeListener = null
-        releaseWorldHooks(releaseNative,{old?.remove()},{remove?.invoke()})
+        // Local authority is retired now. Defer native message-hook removal
+        // out of any WebView callback. The navigation-unique isolated world
+        // and signal ensure this cannot remove the next document's hooks.
+        // On renderer death/detach skip all pending native work.
+        if(releaseNative&&(old!=null||remove!=null))ui.post {
+            releaseWorldHooks(rendererUsable(),{old?.remove()},{remove?.invoke()})
+        }
         reducer?.invalidate()
         reducer = null
         bound = null
@@ -278,7 +292,7 @@ internal class IsolatedWorldArticleBridge private constructor(
 
     private fun valid(restore: Boolean): Boolean {
         val g = bound ?: return false
-        return active() && proxy != null && view.settings.javaScriptEnabled && view.url == g.url &&
+        return rendererUsable() && active() && proxy != null && view.settings.javaScriptEnabled && view.url == g.url &&
             WorldPolicy.matches(g, current(), restore)
     }
 
@@ -751,9 +765,10 @@ internal object WorldCode {
     // No page text or URL leaves the document at installation. Only a subsequent
     // native command reads a bounded set of rendered plain blocks. A single
     // CharacterData write is the atomic unit. Inline groups are admitted whole.
-    fun forNavigation(url:String,key:String):String {
+    fun forNavigation(url:String,key:String,signal:String="HarwArticleSignal"):String {
+        require(signal.matches(Regex("HarwArticleSignal(_[0-9a-f]{32})?")))
         val data=Base64.getEncoder().encodeToString(JSONArray().put(url).put(key).toString().toByteArray())
-        return bootstrap.replace("__NAV_DATA__",data)
+        return bootstrap.replace("HarwArticleSignal",signal).replace("__NAV_DATA__",data)
     }
 
     val bootstrap = """

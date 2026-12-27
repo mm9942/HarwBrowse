@@ -69,20 +69,59 @@ class WebRuntimeTest {
         assertTrue(tab.view.webViewClient.onRenderProcessGone(tab.view,failed))
         assertTrue(tab.rendererFailed)
         assertTrue(tab.discarded)
+        assertFalse(tab.view.rendererUsable)
         assertFalse(tab.ready)
         assertFalse(tab.tryNavigate("https://example.invalid/"))
         // Provider callbacks already queued before death may still be delivered.
         tab.view.webViewClient.onPageStarted(tab.view,"https://example.invalid/",null)
         tab.view.webViewClient.doUpdateVisitedHistory(tab.view,"https://example.invalid/",true)
         assertFalse(tab.ready)
+        assertTrue(tab.view.webViewClient.onRenderProcessGone(tab.view,failed))
+        tab.previous()
+        tab.next()
+        tab.reload()
+        tab.suspendUi()
+        assertFalse(tab.revoke())
         tab.dispose() // idempotent; no call into the destroyed renderer
+        assertFalse(tab.view.rendererUsable)
     }
 
     @Test fun preparationExceptionDoesNotCrashOrReplayReload() {
         view.settings.javaScriptEnabled=false;view.settings.blockNetworkLoads=false
         shadow.pushEntryToHistory(url)
-        val engine=WebRuntime(view,false,{true},{true},{throw IllegalStateException("renderer gone")})
+        var failed=0
+        val engine=WebRuntime(view,false,{true},{true},{throw IllegalStateException("renderer gone")},{failed++})
         assertFalse(engine.run(Action.RELOAD,url))
+        assertEquals(0,shadow.reloadInvocations)
+        assertEquals(1,failed)
+    }
+
+    @Test fun reentrantPreparationCannotIssueSecondNativeReload() {
+        view.settings.javaScriptEnabled=false
+        view.settings.blockNetworkLoads=false
+        shadow.pushEntryToHistory(url)
+        lateinit var engine:WebRuntime
+        var preparation=0
+        var failures=0
+        engine=WebRuntime(view,false,{true},{true},{
+            preparation++
+            assertFalse(engine.run(Action.RELOAD,url))
+        },{failures++})
+        assertTrue(engine.run(Action.RELOAD,url))
+        assertEquals(1,preparation)
+        assertEquals(1,shadow.reloadInvocations)
+        assertEquals(0,failures)
+    }
+
+    @Test fun invalidatedPreparationDoesNotReplayNavigation() {
+        view.settings.javaScriptEnabled=false
+        view.settings.blockNetworkLoads=false
+        shadow.pushEntryToHistory(url)
+        var failures=0
+        val engine=WebRuntime(view,false,{active},{true},{active=false},{failures++})
+        assertFalse(engine.run(Action.RELOAD,url))
+        assertFalse(engine.run(Action.RELOAD,url))
+        assertEquals(1,failures)
         assertEquals(0,shadow.reloadInvocations)
     }
 

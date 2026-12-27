@@ -20,7 +20,8 @@ internal class WebRuntime(
     private val scripts: Boolean,
     private val active: () -> Boolean,
     private val revoke: () -> Boolean,
-    private val beforeLoad: (target: String?) -> Unit
+    private val beforeLoad: (target: String?) -> Unit,
+    private val onPreparationFailed:()->Unit={}
 ) {
     enum class Action(val offset: Int) { BACK(-1), FORWARD(1), RELOAD(0) }
 
@@ -42,18 +43,31 @@ internal class WebRuntime(
         return history.getItemAtIndex(index)?.url?.takeIf { allowsNavigation(false, it) }
     }
 
-    fun run(action: Action, expectedAddress: String): Boolean = try {
-        runGuarded(action,expectedAddress)
-    } catch (_: RuntimeException) {
-        false // Preparation and native command both fail closed; no replay.
-    }
+    private var dispatching=false
 
-    private fun runGuarded(action:Action,expectedAddress:String):Boolean {
-        val url = target(action, expectedAddress) ?: return false
-        if (!revoke() || target(action, expectedAddress) != url) return false
-        beforeLoad(if (action == Action.RELOAD) null else url)
-        if (target(action, expectedAddress) != url) return false
-        if (action == Action.RELOAD) view.reload() else view.goBackOrForward(action.offset)
-        return true
+    fun run(action:Action,expectedAddress:String):Boolean {
+        // A pre-load callback can synchronously re-enter the UI. Do not let a
+        // nested native command mutate the same WebView transaction.
+        if(dispatching)return false
+        dispatching=true
+        var prepared=false
+        var sent=false
+        try {
+            val url=target(action,expectedAddress)?:return false
+            if(!revoke()||target(action,expectedAddress)!=url)return false
+            prepared=true
+            beforeLoad(if(action==Action.RELOAD)null else url)
+            if(target(action,expectedAddress)!=url)return false
+            if(action==Action.RELOAD)view.reload()else view.goBackOrForward(action.offset)
+            sent=true
+            return true
+        }catch(_:RuntimeException){
+            return false
+        }finally{
+            // If preparation retired the old document but the new command
+            // could not be issued, report failure; never automatically replay.
+            if(prepared&&!sent)runCatching(onPreparationFailed)
+            dispatching=false
+        }
     }
 }

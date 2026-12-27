@@ -46,8 +46,8 @@ internal class NativePageSearch(
         if (closed) return
         request = null
         hasMatches = false
-        view.setFindListener(null)
-        view.clearMatches()
+        runCatching {view.setFindListener(null)}
+        runCatching {view.clearMatches()}
     }
 
     fun search(term: String) {
@@ -57,18 +57,20 @@ internal class NativePageSearch(
         if (term.isBlank() || term.length > 160 || closed || !current()) return
         val ticket = Any()
         request = ticket
-        view.setFindListener { index, count, done ->
-            if (done && request === ticket && !closed && current()) {
-                hasMatches = count > 0 && index in 0 until count
-                if (hasMatches) result(index + 1, count) else result(0, 0)
+        try{
+            view.setFindListener { index, count, done ->
+                if(done&&request===ticket&&!closed&&current()){
+                    hasMatches=count>0&&index in 0 until count
+                    if(hasMatches)result(index+1,count)else result(0,0)
+                }
             }
-        }
-        // Successive findAllAsync calls cancel pending searches in WebView.
-        view.findAllAsync(term)
+            // Successive findAllAsync calls cancel pending searches in WebView.
+            view.findAllAsync(term)
+        }catch(_:RuntimeException){request=null;hasMatches=false;result(0,0)}
     }
 
     fun next(forward: Boolean) {
-        if (!closed && hasMatches && current()) view.findNext(forward)
+        if (!closed && hasMatches && current()) runCatching {view.findNext(forward)}
     }
 
     private fun abandon() {closed=true;request=null;hasMatches=false;detach=null}

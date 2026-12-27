@@ -146,3 +146,11 @@ the Harw app's private credentials or grant remote UIA access. The native
 fixture is not proof of on-device Keystore operation, real paid provider
 account inference, physical WebView capture/application, authenticated remote
 owner enrollment, or Tor/VPN transport. Those require separate verification.
+
+### Integrated stabilization checkpoint (no new APK)
+
+The common native SDK source is pinned to Harwness `1c70f915392ff0d184f37e5ca141953384076e24`. Reviewed document work shows the actual planned request count and bounded parallelism. Native task progress exposes pending/running/validated/retired and immutable original ordinal ranges; no per-node calls, invented progress percentages or additional source-site fetches. Phase-specific failure notices distinguish capture, preparation, reviewed authority, dispatch/result, validation and renderer application; cancellation does not retry.
+
+A same-URL navigation receives a unique isolated world and message channel. Retiring one navigation immediately revokes local authority and defers native hook removal to the UI queue; it cannot unregister another navigation's channel. Renderer death clears local credential and search leases, pending callbacks and translation permits before best-effort detach/destroy. Native navigation commands suppress synchronous re-entry and report preparation failure without replaying reload.
+
+Verification at the exact SDK pin: 168 focused Kotlin/Robolectric tests (24 suites, no failures/errors/skips), including reentrant reload, failed preparation without replay, repeated renderer loss and late navigation, and navigation-unique isolated channel. Four real headless Chromium synthetic suites pass, including the 87-slot inventory, line-broken prose, tolerated cosmetic changes, stale protected text rejection, exact patch and restore. Harwness native synthetic TCP proves two parallel model requests without reordering the final patch, not physical-device or live-account inference. No device crash reproduction or Android instrumentation acceptance yet. No application version change or release APK.

@@ -35,19 +35,19 @@ val sharedSdk = providers.gradleProperty("harwCommonAppSdk").orNull?.let(::file)
 if (sharedSdk != null) {
     check(inputs == null) { "Use one Harwness Android SDK, not two overlapping native ABIs" }
     val expected = mapOf(
-        "jni/arm64-v8a/libharw_mobile_ffi.so" to "0e9c2952906b1a575f92b74356089e9c0aa83a697d10e45a1d771be9191457ec",
-        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "8703cbf0cc48982fc27c3bc8e74a654e5b17b9eafed4e6a194382c538c7fb1c5",
+        "jni/arm64-v8a/libharw_mobile_ffi.so" to "79b64d7f3a5a8010dd232c8c46ef68baa02e0f4722b974f76bc87304d1a697a6",
+        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "5ed6485e23db0aa304ac41a21f4cf17238c8db89f86fe22c377196b32a440170",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
         "source/dev/harw/mobile/AppProviderSettings.kt" to "d64b6f0b42b1b987c63c08b9a3bac9847547e2c31c77fabd5d6bb097d1dc03d2",
         "source/dev/harw/mobile/AtomicFileStatus.kt" to "7acb80567fc28f14a10832bc9ac4c0c942dc9aacb8226148c9b5c3ee38583c1d",
         "source/dev/harw/mobile/ProviderKeystore.kt" to "17b712d82cf70ee26ac32afb88c9db30a87d893f22a79627f866263d84b5ba27",
         "source/dev/harw/mobile/WrappedKeyDomain.kt" to "6542391c5aac9365363393baba5606c326154851c165ce3619041551249b7420",
-        "source/dev/harw/mobile/HarwLocalTranslation.kt" to "86b1e0d58d683edd250064148602db56aca40064441b93235003795f600ae757",
+        "source/dev/harw/mobile/HarwLocalTranslation.kt" to "d978f0657ea7f02f2d0bbdf425808ff6baaf18ac4df47863f835f80f57203310",
     )
     require(!Files.isSymbolicLink(sharedSdk.toPath())) { "Linked SDK root is not allowed" }
     val revisionFile=sharedSdk.resolve("HARW_SOURCE_REVISION")
     require(revisionFile.isFile && !Files.isSymbolicLink(revisionFile.toPath()) &&
-        revisionFile.readText().trim()=="60cf6765e459f33ff5303491311518011cfbab73"){"Unexpected common Harwness SDK source revision"}
+        revisionFile.readText().trim()=="1c70f915392ff0d184f37e5ca141953384076e24"){"Unexpected common Harwness SDK source revision"}
     val actual = listOf("source", "uniffi", "jni").flatMap { root ->
         val directory = sharedSdk.resolve(root)
         require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath()))

@@ -29,9 +29,13 @@ internal interface HarwPagePermit:AutoCloseable {
     fun cancel()
 }
 
-internal data class HarwDocumentReview(val choice:HarwPageChoice,val endpoint:String,val count:Int,val requests:Int,val inputBytes:Int,val reservedOutputTokens:Int)
+internal data class HarwDocumentReview(val choice:HarwPageChoice,val endpoint:String,val count:Int,val requests:Int,val inputBytes:Int,val reservedOutputTokens:Int,val parallelism:Int=1)
+internal enum class DocumentTaskPhase { Pending,Running,Validated,Retired }
+internal data class DocumentTaskStatus(val index:Int,val first:Int,val last:Int,val phase:DocumentTaskPhase)
+internal data class DocumentRunProgress(val tasks:List<DocumentTaskStatus>)
 internal interface HarwDocumentPermit:AutoCloseable {
     val review:HarwDocumentReview
+    fun progress():DocumentRunProgress?=null
     suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String>
     fun cancel()
 }
@@ -50,6 +54,8 @@ internal fun loadedDocumentLeaseCurrent(closed:Boolean, sameSurface:Boolean, cur
                                         sheet:Boolean, now:Long, until:Long, undoOnly:Boolean):Boolean =
     !closed && sameSurface && currentArticle && (undoOnly || (sheet && now<until))
 
+private enum class DocumentRunStage { Capture,Prepare,Review,Dispatch,Validate,Apply,Complete }
+
 internal class HarwLocalPagePlan private constructor(
     private val tab:Tab, private val choice:HarwPageChoice, override val grant:WorldGrant,
     private val until:Long,private val externalOwner:ChatGptProvider?,private val externalRevision:Long?
@@ -57,11 +63,33 @@ internal class HarwLocalPagePlan private constructor(
     private var closed=false
     private var submitted=false
     private var restoredOnly=false
+    private var stage=DocumentRunStage.Capture
     private var permit:HarwDocumentPermit?=null
     var preview by mutableStateOf<RenderIr?>(null)
         private set
     val review:HarwDocumentReview? get()=permit?.review
     val incomplete get()=tab.article?.moreInQueue==true
+    suspend fun progress():DocumentRunProgress? {
+        val native=permit ?:return null
+        return try{withContext(Dispatchers.IO){native.progress()}}
+        catch(e:CancellationException){throw e}catch(_:Exception){null}
+    }
+    fun failureNotice():String {
+        if(SystemClock.elapsedRealtime()>=until)return "Seitenfreigabe abgelaufen. Kein automatischer Neuversand."
+        if(tab.slot!==grant.surface||!tab.currentArticle(grant.url)||!tab.sheet)
+            return "Die Seite oder ihre Vordergrundfreigabe hat sich geändert. Kein automatischer Neuversand."
+        if(choice.accountRef!=null&&externalOwner?.status()?.let {it.canTranslate&&it.revision==externalRevision&&it.accountRef==choice.accountRef}!=true)
+            return "ChatGPT-Kontofreigabe oder Modellliste geändert. Kein automatischer Neuversand."
+        return when(stage){
+            DocumentRunStage.Capture->"Die geladenen Textgruppen konnten nicht sicher erfasst werden."
+            DocumentRunStage.Prepare->"Modellzuordnung, Verbindung oder IR-Budget konnte nicht bestätigt werden."
+            DocumentRunStage.Review->"Die geprüften Textgruppen sind nicht mehr unverändert freigegeben."
+            DocumentRunStage.Dispatch->"Modellanfrage oder Ergebnisprüfung nicht bestätigt. Bereits gesendete Anfragen können Kosten verursachen."
+            DocumentRunStage.Validate->"Die Seite oder Modellfreigabe konnte vor der Anwendung nicht bestätigt werden."
+            DocumentRunStage.Apply->"Der Renderer konnte den vollständigen IR-Patch nicht bestätigen."
+            DocumentRunStage.Complete->"Die Freigabe für weitere Verarbeitung ist beendet."
+        }+" Keine automatische Wiederholung."
+    }
 
     companion object {
         /** Explicit same-document public rendering scope, not an agent or crawler. */
@@ -127,16 +155,18 @@ internal class HarwLocalPagePlan private constructor(
         return done.await()
     }
     suspend fun capture() {
+        stage=DocumentRunStage.Capture
         check(!submitted && preview==null && current()==grant)
         val bridge=checkNotNull(tab.article)
         check(transition {bridge.captureDocument(it)}==WorldState.Review)
         check(tab.article===bridge && current()==grant)
         val shown=checkNotNull(bridge.reviewedDocument())
+        stage=DocumentRunStage.Prepare
         val pending=checkNotNull(HarwPageProvider.prepareDocument(tab.view.context.applicationContext,"und",grant.route.target.code,shown,choice,externalOwner))
         try {
             check(current()==grant && tab.article===bridge && pending.review.choice==choice &&
                 pending.review.count==shown.slots.size && pending.review.requests>0)
-            permit=pending;preview=shown
+            permit=pending;preview=shown;stage=DocumentRunStage.Review
         } catch(e:Throwable){pending.close();throw e}
     }
     /** Single reviewed document job. Harwness owns the budget partition and
@@ -147,14 +177,17 @@ internal class HarwLocalPagePlan private constructor(
         val bridge=checkNotNull(tab.article);val native=checkNotNull(permit)
         try {
             repeat(2){check(current()==grant && tab.article===bridge && transition{bridge.verifyDocument(shown,it)}==WorldState.Review)}
+            stage=DocumentRunStage.Dispatch
             val values=native.execute(shown) {
                 current()==grant && tab.article===bridge &&
                     transition{bridge.verifyDocument(shown,it)}==WorldState.Review
             }
+            stage=DocumentRunStage.Validate
             currentCoroutineContext().ensureActive()
             check(current()==grant && tab.article===bridge && values.size==shown.slots.size)
+            stage=DocumentRunStage.Apply
             check(transition {bridge.applyDocument(shown,values,it)}==WorldState.Applied)
-            restoredOnly=true
+            restoredOnly=true;stage=DocumentRunStage.Complete
             return !bridge.moreInQueue
         } finally {native.close();permit=null;preview=null}
     }
@@ -171,13 +204,20 @@ internal class HarwLocalPagePlan private constructor(
     val shown=active?.preview
     var attempted by remember {mutableStateOf(false)}
     var showDetails by remember {mutableStateOf(false)}
+    var progress by remember(active){mutableStateOf<DocumentRunProgress?>(null)}
+    LaunchedEffect(active,task) {
+        while(active!=null && task!=null) {
+            progress=active.progress()
+            delay(250)
+        }
+    }
     fun close() {
         task?.cancel()
-        run?.let {tab.cancelPlan(it)}
+        run?.let {tab.cancelPlan(it,showNotice=false)}
         dismiss()
     }
     BackHandler {close()}
-    DisposableEffect(tab) { onDispose {task?.cancel();run?.let {tab.cancelPlan(it)}} }
+    DisposableEffect(tab) { onDispose {task?.cancel();run?.let {tab.cancelPlan(it,showNotice=false)}} }
     LaunchedEffect(active) {if(active!=null) {delay(180000L);tab.cancelPlan(active)}}
     LaunchedEffect(top) {
         if(top>0 && !attempted && active==null) {
@@ -217,6 +257,8 @@ internal class HarwLocalPagePlan private constructor(
                 Text("Geeignete öffentliche Texte der geladenen Seite, auch außerhalb des Bildschirms.")
                 active?.review?.let {r->
                     Text("${r.count} Textbausteine · ${r.requests} Modellanfrage"+if(r.requests==1)"" else "n",style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
+                    if(r.requests>1)Text(if(r.parallelism>1)"Bis zu ${r.parallelism} gleichzeitig · positionsgebunden"
+                        else "Nacheinander · Kontolimit oder Anbietergrenze",style=MaterialTheme.typography.bodySmall)
                     Text("Anbieter: ${r.endpoint}. Nur IR-Text; keine neuen Website-Aufrufe. Kosten möglich.",style=MaterialTheme.typography.bodySmall)
                     if(choice.accountRef!=null)Text("Nutzt deinen ChatGPT-Tarif. Das Ausgabelimit wird lokal geprüft und ist keine Kostengarantie.",
                         style=MaterialTheme.typography.bodySmall)
@@ -228,6 +270,24 @@ internal class HarwLocalPagePlan private constructor(
                 if(showDetails) shown.slots.take(12).forEachIndexed {i,row -> Text("${i+1}. ${row.text}",Modifier.padding(vertical=4.dp))}
             }
             if(status.isNotBlank()) Text(status)
+            if(task!=null) progress?.let {current->
+                val validated=current.tasks.count{it.phase==DocumentTaskPhase.Validated}
+                val running=current.tasks.count{it.phase==DocumentTaskPhase.Running}
+                Text("$validated von ${current.tasks.size} Antwortgruppen geprüft · $running in Arbeit",style=MaterialTheme.typography.titleSmall)
+                if(current.tasks.isNotEmpty())
+                    LinearProgressIndicator(progress={validated.toFloat()/current.tasks.size},modifier=Modifier.fillMaxWidth())
+                if(current.tasks.size>1) {
+                    TextButton({showDetails=!showDetails}){Text(if(showDetails)"Bereiche ausblenden" else "Bereiche anzeigen")}
+                    if(showDetails)current.tasks.forEach {group->
+                        Text("Bereich ${group.index+1} · Text ${group.first}–${group.last} · "+when(group.phase){
+                            DocumentTaskPhase.Pending->"wartet"
+                            DocumentTaskPhase.Running->"in Arbeit"
+                            DocumentTaskPhase.Validated->"geprüft"
+                            DocumentTaskPhase.Retired->"verworfen"
+                        },style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             if(task==null && shown!=null && active!=null) Button(onClick={
                 task=scope.launch {
                     try {

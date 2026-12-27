@@ -104,19 +104,19 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     }
     private fun publishPage(v:WebView) {
         if(!document.ready || closed || failed || discarded || ready || v.url!=address) return
-        title=v.title.orEmpty().filterNot {it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069'}.take(80)
-        siteIcon=v.favicon?.takeIf { !it.isRecycled && it.width in 1..512 && it.height in 1..512 }
+        title=runCatching {v.title}.getOrNull().orEmpty().filterNot {it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069'}.take(80)
+        siteIcon=runCatching {v.favicon}.getOrNull()?.takeIf { !it.isRecycled && it.width in 1..512 && it.height in 1..512 }
         slot=compiler.observe(false)
         ready=true
     }
     private var committedUrl:String?=null
     fun currentArticle(url:String):Boolean = !isPrivate && !closed && !demo && !discarded && !busy &&
-        !failed && ready && networkReady && scripts && view.credentials.active==null && view.settings.javaScriptEnabled &&
+        !failed && ready && networkReady && view.rendererUsable && scripts && view.credentials.active==null && view.settings.javaScriptEnabled &&
         !view.settings.blockNetworkLoads && view.isShown && view.hasWindowFocus() &&
         view.certificate!=null && view.url==url && address==url && committedUrl==url &&
         directOrigin(url)==origin
     fun sitePrivacy(expected:EngineSlot):SitePrivacySnapshot? {
-        if(closed || demo || discarded || expected!==slot || directOrigin(address)!=origin) return null
+        if(closed || demo || discarded || !view.rendererUsable || expected!==slot || directOrigin(address)!=origin) return null
         val site=PrivacySite.parse(origin.removePrefix("https://"))?.takeIf{it.origin==origin} ?: return null
         return SitePrivacySnapshot(site,
             ready && !failed && committedUrl==address && view.url==address && view.certificate!=null,
@@ -147,7 +147,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         article=bridge
         return true
     }
-    fun cancelPlan(run:ForegroundPageReview) {
+    fun cancelPlan(run:ForegroundPageReview,showNotice:Boolean=true) {
         if(planSession!==run) return
         if(run is HarwLocalPagePlan && article?.hasConfirmedUndo==true) {
             run.stopForUndo()
@@ -155,9 +155,10 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         }
         if(article?.state==WorldState.Applied) return
         val uncertain=article?.state in listOf(WorldState.Applying,WorldState.Restoring)
+        val reason=if(uncertain)"Änderung unklar. Keine Wiederholung."
+            else (run as? HarwLocalPagePlan)?.failureNotice() ?: "Ausschnitt nicht mehr freigegeben. Keine automatische Wiederholung."
         dropArticle()
-        Toast.makeText(context,if(uncertain) "Änderung unklar. Keine Wiederholung."
-            else "Ausschnitt nicht mehr freigegeben. Keine automatische Wiederholung.",Toast.LENGTH_LONG).show()
+        if(showNotice||uncertain)Toast.makeText(context,reason,Toast.LENGTH_LONG).show()
     }
     fun viewportChanged() { planSession?.moved() }
     val planTarget get()=planSession?.grant?.route?.target
@@ -199,7 +200,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         standby=null
         expectedPage=null
         preparedEpoch=null
-        old?.invalidate()
+        runCatching {old?.invalidate()}
     }
     private fun preparePage(raw:String) {
         retireStandby()
@@ -208,7 +209,8 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         val target=if(raw==pin) "$pin/" else raw
         if(!ArticleApproval.foregroundEligibleUrl(target,pin)) return
         val bridge=IsolatedWorldArticleBridge.prepare(view,target,pin,
-            active={ currentArticle(target) && preparedEpoch==slot.epoch }) {
+            active={ currentArticle(target) && preparedEpoch==slot.epoch },
+            rendererUsable={!closed&&!discarded&&view.rendererUsable}) {
             val owner=paired
             val plan=planSession
             if(plan!=null) plan.current()
@@ -226,14 +228,16 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             if(article===bridge) {
                 undoneSlot=if(currentArticle(target))
                     permission?.restoredSurface(bridge.state,bridge.sections,slot,target) else null
-                article=null
-                releasePermit()
-                Toast.makeText(context,when(bridge.state) {
+                val owner=planSession as? HarwLocalPagePlan
+                val notice=when(bridge.state) {
                     WorldState.Restored -> "Original wiederhergestellt"
                     WorldState.Unknown -> "Änderung unklar. Keine automatische Wiederholung."
-                    WorldState.NativePanel -> "Kein geeigneter sichtbarer Text gefunden."
-                    else -> "Seite geändert. Übersetzung beendet."
-                },Toast.LENGTH_LONG).show()
+                    WorldState.NativePanel -> owner?.failureNotice()?:"Kein geeigneter sichtbarer Text gefunden."
+                    else -> owner?.failureNotice()?:"Seite geändert. Übersetzung beendet."
+                }
+                article=null
+                releasePermit()
+                Toast.makeText(context,notice,Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -303,35 +307,35 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         return true
     }
     private fun releasePermit() {
-        localAccess.dismiss()
-        planSession?.close()
-        planSession=null
-        permission?.revoke()
-        permission=null
-        val owner=paired
-        pairedRunning=false
-        paired=null
-        owner?.revoke()
+        // Detach all leases before calling potentially re-entrant native or
+        // provider cancellation. One failed cleanup must not preserve another.
+        val plan=planSession;planSession=null
+        val grant=permission;permission=null
+        val owner=paired;pairedRunning=false;paired=null
         sheet=false
+        runCatching {localAccess.dismiss()}
+        runCatching {plan?.close()}
+        runCatching {grant?.revoke()}
+        runCatching {owner?.revoke()}
     }
     private fun dropArticle() {
+        val old=article;article=null
         releasePermit()
-        val old = article
-        article = null
-        old?.invalidate()
+        runCatching {old?.invalidate()}
     }
     private fun checkBroker(status: CredentialStatus?): Boolean {
         if (status == CredentialStatus.DISCARD_VIEW && !discarded) {
             discarded = true
-            view.visibility = android.view.View.GONE
-            view.stopLoading()
             dropArticle()
+            runCatching {view.visibility=android.view.View.GONE}
+            runCatching {if(view.rendererUsable)view.stopLoading()}
         }
         return !discarded && !closed
     }
     // Leaving the foreground revokes transmission immediately. Only an
     // acknowledged local undo may survive, never a pending or paired write.
     fun suspendUi(preserveNativeCredentials:Boolean=false) {
+        if(closed||discarded||!view.rendererUsable)return
         val grant=permission
         val bridge=article
         if(!closed && !discarded && !failed && grant!=null && bridge?.hasConfirmedUndo==true &&
@@ -347,6 +351,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         } else revoke()
     }
     fun revoke(): Boolean {
+        if(closed||discarded||!view.rendererUsable)return false
         editor?.cancelRestore()
         dropArticle()
         return !closed && checkBroker(view.credentials.invalidate())
@@ -406,8 +411,8 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             }
 
             override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
+                runCatching {handler.cancel()}
                 if(closed || discarded) return
-                handler.cancel()
                 retireStandby()
                 invalidateDocument(null)
                 revoke()
@@ -425,7 +430,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) {
                 if(closed || discarded) return
                 if(!revoke()) {
-                    v.stopLoading()
+                    if(!closed&&!discarded&&view.rendererUsable)runCatching {v.stopLoading()}
                     return
                 }
                 invalidateDocument(null)
@@ -436,7 +441,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                     if (!document.start(url)) {
                         failed = true
                         origin = "Ziel blockiert"
-                        v.stopLoading()
+                        runCatching {v.stopLoading()}
                         return
                     }
                 }
@@ -450,7 +455,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             }
 
             override fun onScaleChanged(v:WebView,oldScale:Float,newScale:Float) {
-                if(oldScale!=newScale) viewportChanged()
+                if(!closed&&!discarded&&oldScale!=newScale) viewportChanged()
             }
 
             override fun doUpdateVisitedHistory(v: WebView, url: String, reload: Boolean) {
@@ -476,15 +481,15 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                     document.origin?.let {origin=it}
                     publishPage(v)
                 }
-                back = v.canGoBack()
-                forward = v.canGoForward()
+                back = runCatching {v.canGoBack()}.getOrDefault(false)
+                forward = runCatching {v.canGoForward()}.getOrDefault(false)
             }
 
             override fun onPageFinished(v: WebView, url: String) {
                 if(closed || discarded || failed) return
                 if(!demo && !document.finish(url,v.url)) return
-                back = v.canGoBack()
-                forward = v.canGoForward()
+                back = runCatching {v.canGoBack()}.getOrDefault(false)
+                forward = runCatching {v.canGoForward()}.getOrDefault(false)
                 if(!demo) {
                     publishPage(v)
                     return
@@ -509,11 +514,11 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     }
 
     private val runtime=WebRuntime(view,scripts,
-        { !demo && networkReady && !closed && !discarded && !busy },
+        { !demo && networkReady && !closed && !discarded && !busy && view.rendererUsable },
         { revoke() },{ target ->
             invalidateDocument(target,traversal=target!=null)
             preparePage(target ?: address)
-        })
+        },{ navigationFailed() })
     override fun navigate(address: String) { tryNavigate(address) }
 
     // Reopen via a fresh GET, never WebView.reload (which could replay a
@@ -536,8 +541,8 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     fun tryNavigate(url:String):Boolean = navigateDirect(url,null)
 
     private fun navigateDirect(url:String,reopening:(()->Boolean)?):Boolean {
-        if(closed || discarded || busy || !networkReady || demo || !allowsNavigation(false,url) || !revoke()) return false
         return try {
+            if(closed||discarded||busy||!networkReady||demo||!view.rendererUsable||!allowsNavigation(false,url)||!revoke())return false
             if(!runtime.admits(url)) return false
             if(reopening!=null) {
                 if(!reopening()) return false
@@ -555,11 +560,17 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             origin = "Wird geladen …"
             siteIcon = null
             true
-        } catch (_: RuntimeException) {
-            retireStandby()
-            dropArticle()
+        } catch (_:RuntimeException) {
+            navigationFailed()
             false
         }
+    }
+    private fun navigationFailed(){
+        if(closed||discarded)return
+        runCatching {retireStandby()}
+        runCatching {dropArticle()}
+        invalidateDocument(null)
+        failed=true;origin="Ladefehler"
     }
     private fun move(offset: Int) {
         if(!demo) {
@@ -650,12 +661,13 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     }
 
     private fun rendererGone(v:WebView) {
-        if(closed || v!==view) return
+        if(rendererFailed || v!==view)return
         closed=true;rendererFailed=true;discarded=true;failed=true;ready=false;busy=false
         origin="WebView beendet";committedUrl=null
-        document.close()
-        searchHost.rendererGone()
-        view.credentials.rendererGone()
+        runCatching {document.close()}
+        runCatching {searchHost.rendererGone()}
+        // Clear all local OS-autofill pins before detaching the dead renderer.
+        runCatching {view.retireRenderer()}
         // The dead renderer cannot be touched even to unregister listeners.
         val oldStandby=standby;val oldArticle=article
         standby=null;article=null;expectedPage=null;preparedEpoch=null
@@ -673,18 +685,18 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     fun dispose() {
         if (closed) return
         closed = true
-        searchHost.dispose()
-        document.close()
-        retireStandby()
+        runCatching {searchHost.dispose()}
+        runCatching {document.close()}
+        runCatching {retireStandby()}
         busy=false
-        dropArticle()
-        editor?.cancelRestore()
-        editor?.revoke()
+        runCatching {dropArticle()}
+        runCatching {editor?.cancelRestore();editor?.revoke()}
         editor=null
-        view.credentials.close()
-        view.stopLoading()
-        (view.parent as? android.view.ViewGroup)?.removeView(view)
-        try {view.destroy()} finally {privateProfile?.retire()}
+        runCatching {if(view.rendererUsable)view.credentials.close()}
+        runCatching {if(view.rendererUsable)view.stopLoading()}
+        runCatching {(view.parent as? android.view.ViewGroup)?.removeView(view)}
+        runCatching {view.destroy()}
+        runCatching {privateProfile?.retire()}
     }
 }
 

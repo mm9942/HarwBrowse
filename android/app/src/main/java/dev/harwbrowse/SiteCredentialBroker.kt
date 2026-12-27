@@ -155,6 +155,9 @@ internal fun credentialOrigin(url: String?): String? {
 /** Fresh per tab. OS form data never enters translation, model or memory APIs. */
 internal class CredentialWebView(context:Context,private val profile:PrivateProfileLease?=null) : WebView(context) {
     private var autofillOrigin:String?=null
+    private var rendererDead=false
+    private var destroyed=false
+    val rendererUsable:Boolean get()=!rendererDead&&!destroyed
     // Fresh WebViews default to NONE. Do not repeatedly touch a native WebAuthn
     // renderer setting on every navigation if the user never enabled it.
     private var webAuthnNeedsReset=false
@@ -176,7 +179,7 @@ internal class CredentialWebView(context:Context,private val profile:PrivateProf
     }
 
     private fun secureSite(requireFocus:Boolean=true): String? {
-        if (profile!=null || !isAttachedToWindow || !isShown || requireFocus && !hasWindowFocus() || certificate == null ||
+        if (!rendererUsable || profile!=null || !isAttachedToWindow || !isShown || requireFocus && !hasWindowFocus() || certificate == null ||
             settings.blockNetworkLoads || settings.mixedContentMode != WebSettings.MIXED_CONTENT_NEVER_ALLOW)
             return null
         return credentialOrigin(url)
@@ -238,13 +241,24 @@ internal class CredentialWebView(context:Context,private val profile:PrivateProf
         }
     })
 
+    /** Local retirement before detaching/destroying a dead WebView. In
+     * particular, a late OS autofill delivery must not call native getters. */
+    fun retireRenderer() {
+        if(rendererDead)return
+        rendererDead=true;autofillOrigin=null;webAuthnNeedsReset=false
+        credentials.rendererGone()
+    }
+
     override fun onDetachedFromWindow() {
-        credentials.invalidate()
+        if(rendererUsable)credentials.invalidate()
         super.onDetachedFromWindow()
     }
 
     override fun destroy() {
-        credentials.close()
+        if(destroyed)return
+        destroyed=true
+        autofillOrigin=null
+        if(!rendererDead)credentials.close()
         super.destroy()
     }
 }
