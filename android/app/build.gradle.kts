@@ -32,13 +32,14 @@ val sharedSdk = providers.gradleProperty("harwCommonAppSdk").orNull?.let(::file)
 if (sharedSdk != null) {
     check(inputs == null) { "Use one Harwness Android SDK, not two overlapping native ABIs" }
     val expected = mapOf(
-        "jni/arm64-v8a/libharw_mobile_ffi.so" to "d68ac7b5236fe90a5d0c13d6d23e543367126b3fe15dcaa14f649e1322b78145",
-        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "0d4d8413f6ce467125021e3557595ed5b0e57eb970c64d8986317197d3ee331e",
+        "jni/arm64-v8a/libharw_mobile_ffi.so" to "4a4d06b7154537b738e8b38061bad227324f8d464fbf77be3aeee5393662c9f1",
+        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "f2ec7b74b989b53e29f27093546b7f47bab19cdc7dabc06a638c5a36d627792f",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
         "source/dev/harw/mobile/AppProviderSettings.kt" to "cfbad4044724f66e2d724a0648decf622ce1713e514aab8eae5e8c26bc9fa5ec",
         "source/dev/harw/mobile/AtomicFileStatus.kt" to "7acb80567fc28f14a10832bc9ac4c0c942dc9aacb8226148c9b5c3ee38583c1d",
         "source/dev/harw/mobile/ProviderKeystore.kt" to "17b712d82cf70ee26ac32afb88c9db30a87d893f22a79627f866263d84b5ba27",
         "source/dev/harw/mobile/WrappedKeyDomain.kt" to "6542391c5aac9365363393baba5606c326154851c165ce3619041551249b7420",
+        "source/dev/harw/mobile/HarwLocalTranslation.kt" to "7824831b472a379eb1ae4d7cb71a0e98f14159195d5360eee8e59ef6e9005837",
     )
     expected.forEach { (name, digest) ->
         val bytes = sharedSdk.resolve(name).readBytes()
@@ -49,7 +50,7 @@ if (sharedSdk != null) {
 android {
     if (sharedSdk != null) {
         defaultConfig.ndk.abiFilters.add("arm64-v8a")
-        sourceSets.getByName("main").java.srcDirs(sharedSdk.resolve("source"), sharedSdk.resolve("uniffi"))
+        sourceSets.getByName("main").java.srcDirs(sharedSdk.resolve("source"), sharedSdk.resolve("uniffi"), "src/withSharedProviderSdk/java")
         sourceSets.getByName("main").jniLibs.srcDir(sharedSdk.resolve("jni"))
     } else {
         sourceSets.getByName("main").java.srcDir("src/noSharedProviderSdk/java")

@@ -1,14 +1,15 @@
-# Shared Harwness provider SDK
+# Shared Harwness provider and local translation SDK
 
-Browser settings may consume the common Android provider SDK instead of
+Browser settings consume the common Android provider SDK instead of
 maintaining another model catalogue. The SDK hands off the actual Harwness
 provider files, encrypted Android Keystore slots, model discovery and
 role-specific assignments to the Rust/UniFFI implementation.
 
-- Native Rust source: Harwness PR #242, `d6daad9b7cfd8e0068305553e515734d107b1c01`.
-- Shared Kotlin settings and Keystore source: `c8e844ded29874ff8e45ce808b135453c8f6c220` in the same PR.
+- Native Rust source: Harwness PR #242, `473d8d9c49ed3555b4ff3cf51d31198d64522d29`.
+- Shared Kotlin settings, Keystore and local translation consumer:
+  `15576e642500e6c699301278b0ab77ab9b119d54` in the same PR.
 - ARM64 API 28 Android library built with NDK r28c; bindings generated from
-  that exact library, then debug sections stripped.
+  that exact library, then debug sections stripped. ELF LOAD alignment 16 KiB.
 - Consumer inputs reviewed by path and SHA-256 in `android/app/build.gradle.kts`.
   Do not simply accept changes to package digests without reviewing the source.
 - Build the common export in a clean Harwness checkout using
@@ -18,14 +19,36 @@ role-specific assignments to the Rust/UniFFI implementation.
 - Pass `-PharwCommonAppSdk=/path/to/verified/export` to Gradle. Do not mix it
   with the legacy `harwInputs` optional debug SDK.
 
-The native provider layer was compiled for ARM64 and the actual Browser Kotlin
-consumer compiled against the generated API. Native provider tests used synthetic
-loopback endpoints and verified profile separation, discovery persistence,
-independent role selection and unavailable/no-fallback behavior. This is not a
-proof of on-device Keystore operation, real provider login, inference, or
-remote owner enrollment.
+## Visible local API translation
 
-The model settings are local to the app's Android sandbox. They do not read the
-Harw app's private credentials, grant UIA access, perform a translation, or
-establish Tor/VPN transport. Those paths require their own authenticated,
-reviewed integration. The existing browser translation path is unchanged.
+Choose an exact locally configured provider and model for Translation in the
+shared model settings. An available assignment offers the Harwness option in
+the page translation panel. The first native action confirms that the visible
+public text may be captured. The second reviews the exact excerpt and
+destination, then submits once through Harwness. The app preserves the original
+source and uses its existing isolated-world foreground probing, ordered alias
+mapping, guarded DOM application and undo. No network request is made just
+by reading or preparing the excerpt. A changed route, credential, page,
+viewport or cancelled permit is rejected; no automatic retry.
+
+The shared Rust literal compiler and actual Harwness HTTP backend handle the
+request and strict response parsing; Kotlin only adapts the native result to
+the already captured text slots. Remote host/default/UIA and OAuth routes do
+not silently fall back to this local route. Existing protected-domain,
+private-profile, URL, WebView and public-content gates remain in force.
+
+## Evidence and limits
+
+- Native host synthetic TCP test: two ordered literals, the exact selected
+  model and destination-bound fixture key, provider usage, no second execution,
+  rejection after role removal, cancellation or credential replacement.
+- ARM64 Android native compile and binding generation succeeded; ELF exports
+  for prepare/execute are present.
+- Browser Kotlin compile plus 7 focused tests (VisiblePagePlanTest 5,
+  TranslationConsentTest 2) against the new native ABI succeeded.
+
+The model settings are local to the app's Android sandbox. They do not read
+the Harw app's private credentials or grant remote UIA access. The native
+fixture is not proof of on-device Keystore operation, real paid provider
+account inference, physical WebView capture/application, authenticated remote
+owner enrollment, or Tor/VPN transport. Those require separate verification.

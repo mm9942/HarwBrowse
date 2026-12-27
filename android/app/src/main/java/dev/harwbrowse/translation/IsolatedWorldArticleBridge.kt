@@ -258,7 +258,7 @@ internal class IsolatedWorldArticleBridge private constructor(
     // A plan grant can only read once, through the foreground-only path.
     private var planBounds:PlanBounds?=null
     fun capturePlan(bounds:PlanBounds, done:(WorldState)->Unit) {
-        if(state!=WorldState.Ready || planBounds!=null || current()?.route?.destination?.route!=PLAN_ROUTE)
+        if(state!=WorldState.Ready || planBounds!=null || !foregroundLiteralRoute(current()?.route?.destination?.route))
             return done(WorldState.Stale)
         planBounds=bounds
         readVisible(0,8,done)
@@ -276,7 +276,7 @@ internal class IsolatedWorldArticleBridge private constructor(
             invalidate()
             return done(state)
         }
-        val plan=g.route.destination.route==PLAN_ROUTE
+        val plan=foregroundLiteralRoute(g.route.destination.route)
         if(plan!=(planBounds!=null) || plan && (sections!=0 || ordinal!=0)) {
             invalidate()
             return done(state)
@@ -614,6 +614,8 @@ internal fun permitsSiteUi(g:WorldGrant)=g.memory.through==null &&
     g.memory.binding.scope.kind==ScopeStore.Kind.Site && g.memory.binding.scope.id==g.origin
 
 internal const val PLAN_ROUTE="openai-chatgpt-plan"
+internal const val HARW_LOCAL_ROUTE="harw-app-local-translation"
+internal fun foregroundLiteralRoute(route:String?) = route==PLAN_ROUTE || route==HARW_LOCAL_ROUTE
 
 // Measured in physical pixels in the same window. Round inward, leave an
 // additional safety margin and reject clipping or a covered page.

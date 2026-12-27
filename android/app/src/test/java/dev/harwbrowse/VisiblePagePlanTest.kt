@@ -9,6 +9,16 @@ class VisiblePagePlanTest {
     private fun permit()=checkNotNull(ArticleApproval.issue(slot,"$origin/story",origin,
         ArticleApproval.BATCH_MODEL,Target.Deutsch,true,true,true,true))
 
+    @Test fun onlyExplicitForegroundRoutesUseVisibleCapture() {
+        check(foregroundLiteralRoute(PLAN_ROUTE))
+        check(foregroundLiteralRoute(HARW_LOCAL_ROUTE))
+        check(!foregroundLiteralRoute("https://api.openai.com/v1/responses"))
+        check(!foregroundLiteralRoute("harw-remote"))
+        check(!foregroundLiteralRoute(null))
+        check(!ArticleApproval.eligibleUrl("https://kakuyomu.jp/works/123","https://kakuyomu.jp"))
+        check(!ArticleApproval.eligibleUrl("https://ncode.syosetu.com/n1234/","https://ncode.syosetu.com"))
+    }
+
     @Test fun panelAndRoundingNeverEnlargeTheViewport() {
         val frame=PageWindow(0,100,400,900,0,20,550)
         check(frame.bounds()?.heightPermille==490)

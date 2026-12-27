@@ -44,11 +44,20 @@ internal data class PageWindow(
     }
 }
 
+// The native foreground page lease is shared by the separate ChatGPT and
+// Harwness local-provider paths. Neither route gains the other's authority.
+internal sealed interface ForegroundPageReview {
+    val grant: WorldGrant
+    fun current(): WorldGrant?
+    fun moved(top: Int? = null)
+    fun close()
+}
+
 internal class VisiblePagePlan private constructor(
     private val tab:Tab, private val account:TranslationAccount, private val choice:TranslationChoice,
-    private val provider:ChatGptProvider, val grant:WorldGrant,
+    private val provider:ChatGptProvider, override val grant:WorldGrant,
     private val window:PageWindow, private val until:Long, private val accountUntil:Long
-) {
+): ForegroundPageReview {
     private val evidence=AtomicReference<PlanPageEvidence?>(null)
     private var closed=false
     private var submitted=false
@@ -84,7 +93,7 @@ internal class VisiblePagePlan private constructor(
     }
 
     // Main thread only. IO sees an immutable, immediately revocable snapshot.
-    fun current():WorldGrant? {
+    override fun current():WorldGrant? {
         if(closed || tab.slot!==grant.surface || !tab.currentArticle(grant.url)) return null
         if(restoredOnly) return grant.copy(captureAllowed=false,shareWithPage=false)
         if(!tab.sheet || !account.isCurrent(choice) || !provider.status().canTranslate ||
@@ -93,12 +102,12 @@ internal class VisiblePagePlan private constructor(
         return grant
     }
 
-    fun moved(top:Int?=null) {
+    override fun moved(top:Int?) {
         if(!closed && !restoredOnly && (top==null || top!=window.panelTop ||
             PageWindow.read(tab,top)!=window)) tab.cancelPlan(this)
     }
 
-    fun close() {
+    override fun close() {
         if(closed) return
         closed=true
         evidence.set(null)

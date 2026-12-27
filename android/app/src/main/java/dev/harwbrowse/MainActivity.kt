@@ -118,7 +118,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             runCatching {(privateProfile?.cookies() ?: CookieManager.getInstance()).acceptThirdPartyCookies(view)}.getOrNull(),
             view.settings.javaScriptEnabled)
     }
-    private var planSession:VisiblePagePlan?=null
+    private var planSession:ForegroundPageReview?=null
     var paired by mutableStateOf<ApprovedPageVisit?>(null)
         private set
     var pairedRunning by mutableStateOf(false)
@@ -127,11 +127,11 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     fun dismissTranslation() {
         if (pairedRunning) dropArticle() else sheet=false
     }
-    fun bindPlan(run:VisiblePagePlan):Boolean {
+    fun bindPlan(run:ForegroundPageReview):Boolean {
         val grant=run.grant
         val bridge=standby ?: return false
         if(!sheet || !pagePrepared || !currentArticle(grant.url) || grant.surface!==slot ||
-            grant.origin!=origin || grant.url!=expectedPage || grant.route.destination.route!=dev.harwbrowse.translation.PLAN_ROUTE ||
+            grant.origin!=origin || grant.url!=expectedPage || !dev.harwbrowse.translation.foregroundLiteralRoute(grant.route.destination.route) ||
             article!=null || permission!=null || paired!=null || planSession!=null || run.current()!=grant) return false
         planSession=run
         if(!bridge.bindCurrent(grant,slot)) {
@@ -142,7 +142,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         article=bridge
         return true
     }
-    fun cancelPlan(run:VisiblePagePlan) {
+    fun cancelPlan(run:ForegroundPageReview) {
         if(planSession!==run || article?.state==WorldState.Applied) return
         val uncertain=article?.state in listOf(WorldState.Applying,WorldState.Restoring)
         dropArticle()
@@ -152,6 +152,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     fun viewportChanged() { planSession?.moved() }
     val planTarget get()=planSession?.grant?.route?.target
     val planModel get()=planSession?.grant?.route?.destination?.model
+    val planIsHarwLocal get()=planSession is HarwLocalPagePlan
     private var standby by mutableStateOf<IsolatedWorldArticleBridge?>(null)
     // A successful local undo retires the isolated JS world. Remember only
     // the exact engine generation, never the old authority or page content.

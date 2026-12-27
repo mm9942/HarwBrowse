@@ -70,6 +70,12 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         terms=null
     }
     var requested by remember {mutableStateOf<TranslationChoice?>(null)}
+    var localChoice by remember {mutableStateOf<HarwPageChoice?>(null)}
+    var requestedLocal by remember {mutableStateOf<HarwPageChoice?>(null)}
+    LaunchedEffect(tab,slot) {
+        localChoice=try {HarwPageProvider.selected(tab.view.context.applicationContext)}
+            catch(e:CancellationException) {throw e} catch(_:Exception) {null}
+    }
     val inProgress=running!=null
     fun stop() {
         dropTerms()
@@ -106,6 +112,10 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 LocalAccessPrompt(tab.localAccess,local)
             }
         }
+        return
+    }
+    requestedLocal?.let { choice ->
+        HarwLocalPagePanel(tab,choice,target,::hide)
         return
     }
     val reviewedChoice=requested
@@ -220,7 +230,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     val displayedProvider=when {
         visit!=null -> visit.grant.route.destination.model.takeIf { ArticleApproval.validModel(it) }
             ?.let { "Harw · $it" } ?: "Harw"
-        tab.planModel!=null -> "ChatGPT · "+tab.planModel
+        tab.planModel!=null -> (if(tab.planIsHarwLocal) "Harwness · " else "ChatGPT · ")+tab.planModel
         tab.permission!=null -> "OpenAI · "+tab.permission?.initial?.route?.destination?.model
         planChoice!=null -> "ChatGPT · "+planChoice.model
         connected -> "OpenAI · "+model
@@ -288,7 +298,16 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         reviewLabel=if(planChoice!=null) "Ausschnitt wählen" else null,
         directConsent=if(planChoice!=null) null else "Ich darf die geladenen öffentlichen Texte und Menüs auch außerhalb des Bildschirms an OpenAI senden.$grouping Die Website sieht die Übersetzung. Für diese Seite bis zu 3 Minuten, höchstens 8 Anfragen mit je 2.048 Ausgabetoken."+estimate,
         directStatus=display,stopDirect=if(inProgress) ::stop else null,
-        jobMenu=if(!activeVisit || visit==null) localMenu else ({
+        jobMenu=if(!activeVisit || visit==null) ({
+            localMenu?.invoke()
+            val native=localChoice
+            if(native!=null && bridge==null && !inProgress && visit==null && tab.pagePrepared &&
+                tab.slot===slot && tab.address==url && tab.currentArticle(url)) {
+                Button({dropTerms();requestedLocal=native},Modifier.fillMaxWidth()) {
+                    Text("Harwness · ${native.provider} / ${native.model}")
+                }
+            }
+        }) else ({
             val shown=commands?.observation
             Text("Schließen beendet die Seitenfreigabe. Ein Auftrag auf dem Server kann weiterlaufen.",
                 style=MaterialTheme.typography.bodySmall)
