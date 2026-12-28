@@ -72,3 +72,20 @@ settings -> data controls -> invalid/replaced host -> exact confirmation ->
 cancel -> close path passes on the host. Thirteen focused tests (four suites)
 including profile policy, data clearing, this UI journey and protected WebView
 navigation on IME submission passed with the same SDK pin. No new APK.
+
+### Beta 20 device-qualification candidate
+
+The owner requested an installable integrated candidate on 28 December so
+physical qualification can proceed. It is based on Browser 61b9a37, with
+389 host tests across 76 classes and four real Chromium synthetic fixtures
+(including zero new source-origin requests during translation or undo). The
+common mobile SDK remains pinned to Harwness 1c70f915 and includes bounded
+parallel document batches and progress. Direct/local provider and DOM paths
+can be exercised on a device with a configured, authorized model.
+
+The independent Harwness server worker was advanced in c106de42 (19/19 Rust
+worker tests, actual localhost provider through encrypted result readback).
+It is not bundled as a server into this APK; real remote Gateway owner
+registration and deployment, physical S26 WebView behavior, sign-in and
+actual provider inference remain separate acceptance checks. No feature or
+route may be represented as working merely because this APK is signed.
