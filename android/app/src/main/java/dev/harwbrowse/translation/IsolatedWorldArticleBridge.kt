@@ -119,10 +119,10 @@ internal class IsolatedWorldArticleBridge private constructor(
                 // This one feature covers isolated injection, listener and reply proxy.
                 // DOCUMENT_START_SCRIPT is the separate legacy page-world API.
                 if (!supported()) return bridge
-                // A distinct world/channel per navigation prevents deferred
-                // retirement of an old same-URL document from removing a
-                // newer listener or colliding with its non-configurable code.
-                val world = WebViewCompat.getExecutionWorld(view, bridge.worldName)
+                // One isolated execution world per WebView. Navigation-specific
+                // listeners and entrypoints prevent overlap between retiring
+                // script registrations without allocating a new world per page.
+                val world = WebViewCompat.getExecutionWorld(view, "HarwArticleIsolatedV1")
                 val origins = setOf(originPin)
                 WebViewCompat.addWebMessageListener(view, bridge.signalName, origins, world) {
                         sender, message, origin, main, reply ->
@@ -141,17 +141,14 @@ internal class IsolatedWorldArticleBridge private constructor(
                                 view.settings.javaScriptEnabled && !view.settings.blockNetworkLoads)) {
                             bridge.invalidate()
                         } else {
-                            // Do not unregister a document-start script from inside its native
-                            // message callback. Retire on the UI queue, or normal invalidation
-                            // will take the handler first if navigation/renderer loss intervenes.
+                            // Keep successful document-start installation intact.
+                            // Native unregister is only part of retirement, never
+                            // a second operation that can discard a live channel.
+                            // The exact URL, slot, grant and unique message key
+                            // are still independently checked at bind/dispatch.
                             bridge.proxy = reply
                             bridge.url = target
                             bridge.state = WorldState.Ready
-                            bridge.ui.post {
-                                val old=bridge.handler ?: return@post
-                                bridge.handler=null
-                                if(rendererUsable())try {old.remove()} catch(_:RuntimeException) {bridge.dispose(WorldState.NativePanel)}
-                            }
                         }
                     }
                 }
@@ -226,7 +223,6 @@ internal class IsolatedWorldArticleBridge private constructor(
     }
     private val key = UUID.randomUUID().toString()
     private val signalName="HarwArticleSignal_"+key.replace("-","")
-    private val worldName="HarwArticleIsolatedV1_"+key.replace("-","")
     private var surfaceRef = ""
     private var navigation = ""
     private var url = ""
@@ -258,8 +254,8 @@ internal class IsolatedWorldArticleBridge private constructor(
         val remove = removeListener
         removeListener = null
         // Local authority is retired now. Defer native message-hook removal
-        // out of any WebView callback. The navigation-unique isolated world
-        // and signal ensure this cannot remove the next document's hooks.
+        // out of any WebView callback. Navigation-unique script handles
+        // and signals ensure this cannot remove the next document's hooks.
         // On renderer death/detach skip all pending native work.
         if(releaseNative&&(old!=null||remove!=null))ui.post {
             releaseWorldHooks(rendererUsable(),{old?.remove()},{remove?.invoke()})
@@ -755,11 +751,14 @@ internal object WorldCode {
             else JSONArray(raw)
     }
 
+    private fun entryName(key:String):String = "__harwWorldV1_"+MessageDigest.getInstance("SHA-256")
+        .digest(key.toByteArray(Charsets.UTF_8)).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+
     fun command(key: String, op: String, url: String, arg: Any, value: Any? = null): String {
         require(op in setOf("read", "check", "apply", "undo", "undoHistory"))
         val json = JSONArray().put(key).put(op).put(url).put(arg).put(value).toString()
         val data = Base64.getEncoder().encodeToString(json.toByteArray())
-        return "globalThis.__harwWorldV1(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('$data'),c=>c.charCodeAt(0)))))"
+        return "globalThis.${entryName(key)}(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('$data'),c=>c.charCodeAt(0)))))"
     }
 
     // No page text or URL leaves the document at installation. Only a subsequent
@@ -768,7 +767,7 @@ internal object WorldCode {
     fun forNavigation(url:String,key:String,signal:String="HarwArticleSignal"):String {
         require(signal.matches(Regex("HarwArticleSignal(_[0-9a-f]{32})?")))
         val data=Base64.getEncoder().encodeToString(JSONArray().put(url).put(key).toString().toByteArray())
-        return bootstrap.replace("HarwArticleSignal",signal).replace("__NAV_DATA__",data)
+        return bootstrap.replace("HarwArticleSignal",signal).replace("__harwWorldV1",entryName(key)).replace("__NAV_DATA__",data)
     }
 
     val bootstrap = """

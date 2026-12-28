@@ -41,6 +41,16 @@ class IsolatedWorldArticleBridgeTest {
         check(runCatching {WorldCode.forNavigation(url,"same-url","HarwArticleSignal;alert(1)")}.isFailure)
     }
 
+    @Test fun navigationEntrypointsCannotCollideInsideOnePersistentWorld() {
+        val first=WorldCode.forNavigation(url,"first","HarwArticleSignal_"+"a".repeat(32))
+        val next=WorldCode.forNavigation(url,"next","HarwArticleSignal_"+"b".repeat(32))
+        fun entry(js:String)=Regex("Object\\.defineProperty\\(globalThis, '([A-Za-z0-9_]+)'").find(js)!!.groupValues[1]
+        val a=entry(first);val b=entry(next)
+        check(a!=b) { "A replacement script must never redefine the old document entrypoint" }
+        check("globalThis.$a(" in WorldCode.command("first","read",url,0))
+        check("globalThis.$b(" in WorldCode.command("next","read",url,0))
+    }
+
     @Test fun handshakeAcceptsIsolatedSignalBeforeNativeUrlCommit() {
         // WebView.url may still identify the previous document when the exact
         // origin-scoped isolated world emits its document-start signal.
