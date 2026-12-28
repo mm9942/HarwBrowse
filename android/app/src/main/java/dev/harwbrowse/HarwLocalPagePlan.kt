@@ -54,6 +54,35 @@ internal fun loadedDocumentLeaseCurrent(closed:Boolean, sameSurface:Boolean, cur
                                         sheet:Boolean, now:Long, until:Long, undoOnly:Boolean):Boolean =
     !closed && sameSurface && currentArticle && (undoOnly || (sheet && now<until))
 
+// A paused whole-page translation keeps only a local restoration grant.
+// No provider, permit, preview or text is copied out of the existing bridge.
+internal class DocumentUndo(
+    applied:WorldGrant, private val foreground:(WorldGrant)->Boolean
+):ForegroundPageReview {
+    override val grant=applied.copy(captureAllowed=false,shareWithPage=false)
+    private var retained=false
+    private var closed=false
+
+    // Switching tabs can be followed by detach and onPause. A failed
+    // identity check is terminal, even if a later document has the same URL.
+    fun retain(slot:EngineSlot, address:String, committedUrl:String?, state:WorldState, confirmed:Boolean):Boolean {
+        if(!closed && confirmed && state==WorldState.Applied && grant.loadedDocument &&
+            grant.restoreAllowed && WorldPolicy.allowed(grant) && grant.surface===slot &&
+            grant.url==address && address==committedUrl) {
+            retained=true
+            return true
+        }
+        close()
+        return false
+    }
+
+    // A detached view may keep its undo, but only the live foreground
+    // document can use it. The bridge still checks the exact DOM before undo.
+    override fun current():WorldGrant? = grant.takeIf { retained && !closed && foreground(it) }
+    override fun moved(top:Int?) = Unit
+    override fun close() { closed=true }
+}
+
 private enum class DocumentRunStage { Capture,Prepare,Review,Dispatch,Validate,Apply,Complete }
 
 internal class HarwLocalPagePlan private constructor(
@@ -135,20 +164,24 @@ internal class HarwLocalPagePlan private constructor(
         // visit or consent still cancels; JavaScript checks exact source.
         if(!closed && !restoredOnly && current()==null) tab.cancelPlan(this)
     }
-    fun stopForUndo() {
-        restoredOnly=true
-        permit?.cancel()
-        permit?.close()
+    // A renderer acknowledgement can race the continuation of confirm().
+    // Detach first so suspension and the coroutine cannot close a permit twice.
+    private fun releasePermit(cancel:Boolean) {
+        val native=permit
         permit=null
         preview=null
+        if(native!=null) {
+            try { if(cancel) native.cancel() } finally { native.close() }
+        }
+    }
+    fun stopForUndo() {
+        restoredOnly=true
+        releasePermit(cancel=true)
     }
     override fun close() {
         if(closed) return
         closed=true
-        permit?.cancel()
-        permit?.close()
-        permit=null
-        preview=null
+        releasePermit(cancel=true)
     }
     private suspend fun transition(start:((WorldState)->Unit)->Unit):WorldState {
         val done=CompletableDeferred<WorldState>()
@@ -198,7 +231,7 @@ internal class HarwLocalPagePlan private constructor(
                 if(!tab.isPrivate)BrowserExitDiagnostics.noteTranslationFault(tab.view.context,fault)
             }
             throw e
-        } finally {native.close();permit=null;preview=null}
+        } finally {releasePermit(cancel=false)}
     }
 }
 

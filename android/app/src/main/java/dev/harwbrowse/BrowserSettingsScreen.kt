@@ -64,6 +64,15 @@ internal val preferenceItems=listOf(
 internal fun settingAllowed(route:String,privateMode:Boolean):Boolean =
     !privateMode || route !in setOf("tabs","history","favorites","memory","model","chat","sdk","login","diagnostics")
 
+// Closing the selected tab in the overview can change profiles before Back.
+internal fun popAllowedSetting(stack:MutableList<String>,privateMode:Boolean):String {
+    while(stack.isNotEmpty()) {
+        val route=stack.removeAt(stack.lastIndex)
+        if(settingAllowed(route,privateMode))return route
+    }
+    return ""
+}
+
 @Composable
 internal fun SettingsHome(open:(String)->Unit,close:()->Unit,privateMode:Boolean=false) {
     var query by remember {mutableStateOf("")}

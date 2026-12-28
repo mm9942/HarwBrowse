@@ -7,16 +7,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Normal active-session recovery is distinct from a manual layout copy.
  * Nothing is read from the DOM or saved for private/demo tabs. No POST body,
  * query, fragment, credentials, title, raw WebView Bundle or model grant. */
 internal data class RecoverySource(val url:String,val privateMode:Boolean,val demo:Boolean,val scripts:Boolean,
-    val pinned:Boolean=false,val category:String="",val topic:String="",val workLabel:String="")
+    val pinned:Boolean=false,val category:String="",val topic:String="",val workLabel:String="",
+    val liveId:String?=null)
 internal data class RecoveryTab(val url:String,val scripts:Boolean,val pinned:Boolean=false,
     val category:String="",val topic:String="",val workLabel:String="")
-internal data class ActiveSessionSnapshot(val enabled:Boolean,val selected:Int,val tabs:List<RecoveryTab>)
+
+// Keep creation order intact for the quick switcher. Manual ranks are a
+// subset of the saved slots, since tabs opened after a move have no rank.
+// Neither live IDs nor holes left by excluded tabs belong on disk.
+internal data class ActiveSessionSnapshot(val enabled:Boolean,val selected:Int,val tabs:List<RecoveryTab>,
+    val manual:List<Int> = emptyList(),val sort:TabSort=TabSort.Newest,
+    val grouping:OverviewGrouping=OverviewGrouping.Flat) {
+    fun restoredOrder(newIds:List<String>):List<String> {
+        require(newIds.size==tabs.size)
+        return manual.map { newIds[it] }
+    }
+}
 
 internal object ActiveSessionCodec {
     private const val MAX=8
@@ -34,22 +47,33 @@ internal object ActiveSessionCodec {
     }
     private fun label(value:String,limit:Int):String=value.takeIf {it.length<=limit &&
         it.toByteArray().toString(Charsets.UTF_8)==it && it.none{c->c.isISOControl()||c in '\u202a'..'\u202e'||c in '\u2066'..'\u2069'}} ?: ""
-    fun capture(enabled:Boolean,sources:List<RecoverySource>,selected:Int):ActiveSessionSnapshot {
+    fun capture(enabled:Boolean,sources:List<RecoverySource>,selected:Int,
+        manualOrder:List<String> = emptyList(),sort:TabSort=TabSort.Newest,
+        grouping:OverviewGrouping=OverviewGrouping.Flat):ActiveSessionSnapshot {
         if(!enabled)return ActiveSessionSnapshot(false,0,emptyList())
         val rows=sources.withIndex().mapNotNull{(i,s)->
             if(s.privateMode||s.demo)null else safeUrl(s.url)?.let{url->i to RecoveryTab(url,s.scripts,s.pinned,
                 label(s.category,40),label(s.topic,60),label(s.workLabel,100))}
         }.take(MAX)
-        return ActiveSessionSnapshot(true,rows.indexOfFirst{it.first==selected}.coerceAtLeast(0),rows.map{it.second})
+        if(rows.isEmpty())return ActiveSessionSnapshot(true,0,emptyList())
+        val manual=manualOrder.mapNotNull { id ->
+            rows.indexOfFirst { (index,_) -> sources[index].liveId==id }.takeIf { it>=0 }
+        }.distinct()
+        return ActiveSessionSnapshot(true,rows.indexOfFirst{it.first==selected}.coerceAtLeast(0),
+            rows.map{it.second},manual,sort,grouping)
     }
     private fun valid(s:ActiveSessionSnapshot):Boolean = s.tabs.size<=MAX &&
         (if(s.tabs.isEmpty())s.selected==0 else s.selected in s.tabs.indices) &&
+        s.manual.size<=s.tabs.size && s.manual.distinct().size==s.manual.size &&
+        s.manual.all {it in s.tabs.indices} &&
+        (s.tabs.isNotEmpty() || (s.sort==TabSort.Newest && s.grouping==OverviewGrouping.Flat)) &&
         (s.enabled||s.tabs.isEmpty()) && s.tabs.all{ r ->
             safeUrl(r.url)==r.url || r.url.isNotEmpty() && directOrigin(r.url)==r.url
         } && s.tabs.all{r->label(r.category,40)==r.category && label(r.topic,60)==r.topic && label(r.workLabel,100)==r.workLabel}
     fun encode(s:ActiveSessionSnapshot):List<String>{
         require(valid(s))
-        return listOf(JSONObject().put("format",1).put("enabled",s.enabled).put("selected",s.selected).toString())+
+        return listOf(JSONObject().put("format",2).put("enabled",s.enabled).put("selected",s.selected)
+            .put("manual",JSONArray(s.manual)).put("sort",s.sort.name).put("grouping",s.grouping.name).toString())+
             s.tabs.map{JSONObject().put("url",it.url).put("scripts",it.scripts).put("pinned",it.pinned)
                 .put("category",it.category).put("topic",it.topic).put("work",it.workLabel).toString()}
     }
@@ -57,8 +81,12 @@ internal object ActiveSessionCodec {
         if(fields.isEmpty())return ActiveSessionSnapshot(true,0,emptyList())
         require(fields.size in 1..MAX+1 && fields.sumOf{it.length.toLong()}<=32768)
         val header=JSONObject(fields.first())
-        require(header.keys().asSequence().toSet()==setOf("format","enabled","selected")&&header.getInt("format")==1&&header.get("enabled") is Boolean)
-        val index=header.get("selected") as Number;require(index.toDouble()==index.toInt().toDouble())
+        val format=header.get("format") as Int
+        val keys=setOf("format","enabled","selected")
+        require(format==1 || format==2)
+        require(header.keys().asSequence().toSet()==if(format==1)keys else keys+setOf("manual","sort","grouping"))
+        val enabled=header.get("enabled") as Boolean
+        val index=header.get("selected") as Int
         val rows=fields.drop(1).map{raw->
             val row=JSONObject(raw)
             require(row.keys().asSequence().toSet()==setOf("url","scripts","pinned","category","topic","work") &&
@@ -66,7 +94,15 @@ internal object ActiveSessionCodec {
             RecoveryTab(row.getString("url"),row.getBoolean("scripts"),row.getBoolean("pinned"),
                 row.getString("category"),row.getString("topic"),row.getString("work"))
         }
-        ActiveSessionSnapshot(header.getBoolean("enabled"),index.toInt(),rows).also{require(valid(it))}
+        // Version 1 stored no layout. Treat it as automatic sorting.
+        val snapshot=if(format==1) ActiveSessionSnapshot(enabled,index,rows) else {
+            val ranks=header.getJSONArray("manual")
+            require(ranks.length()<=rows.size)
+            ActiveSessionSnapshot(enabled,index,rows,List(ranks.length()){ranks.get(it) as Int},
+                TabSort.valueOf(header.get("sort") as String),
+                OverviewGrouping.valueOf(header.get("grouping") as String))
+        }
+        snapshot.also{require(valid(it))}
     }.getOrNull()
     val vault=LocalVault("harw.normal.active-session.v1",{decode(it)!=null},128*1024)
 }

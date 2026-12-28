@@ -24,6 +24,21 @@ class PrivateProfilePolicyTest {
         assertTrue(overviewGroups(listOf(normal,isolated),OverviewGrouping.Site).any{it.first=="Privat"})
         assertTrue(TabLayout.snapshot(listOf(isolated),TabSort.Newest,emptyList()).isEmpty())
     }
+    @Test fun normalChatNeverOverlaysAPrivateTabRegardlessOfPreviousMode() {
+        for(mode in ChatView.entries) {
+            assertEquals(mode,mode.forProfile(privateMode=false))
+            assertEquals(ChatView.Web,mode.forProfile(privateMode=true))
+        }
+    }
+
+    @Test fun closingNormalTabInOverviewCannotReturnToNormalSettingsInPrivateProfile() {
+        val stack=mutableListOf("settings","tabs")
+        assertEquals("settings",popAllowedSetting(stack,privateMode=true))
+        assertTrue(stack.isEmpty())
+        assertEquals("",popAllowedSetting(mutableListOf("history","chat"),privateMode=true))
+        assertEquals("tabs",popAllowedSetting(mutableListOf("settings","tabs"),privateMode=false))
+    }
+
     @Test fun privateRoutesExposeNoNormalProfileDataOrAiTools() {
         val prohibited=setOf("tabs","history","favorites","memory","model","chat","sdk","login")
         assertTrue(prohibited.all{!settingAllowed(it,true)&&settingAllowed(it,false)})
