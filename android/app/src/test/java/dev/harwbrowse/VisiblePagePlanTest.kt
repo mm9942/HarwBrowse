@@ -87,6 +87,63 @@ class VisiblePagePlanTest {
         check(!valid(surface=false,undo=true) && !valid(article=false,undo=true))
     }
 
+    private fun documentGrant(route:String=HARW_LOCAL_ROUTE):WorldGrant {
+        val base=permit().initial
+        return base.copy(loadedDocument=true,
+            route=base.route.copy(destination=base.route.destination.copy(route=route)))
+    }
+
+    @Test fun wholePageUndoSurvivesRepeatedSuspensionWithoutProviderAuthority() {
+        for(route in listOf(HARW_LOCAL_ROUTE,PLAN_DOCUMENT_ROUTE)) {
+            val applied=documentGrant(route)
+            var foreground=false
+            var live=slot
+            val undo=DocumentUndo(applied) { foreground && live===it.surface }
+            check(undo.current()==null)
+            repeat(3) {
+                check(undo.retain(slot,applied.url,applied.url,WorldState.Applied,true))
+                check(undo.current()==null)
+            }
+            foreground=true
+            val restored=checkNotNull(undo.current())
+            check(restored===undo.grant && !restored.captureAllowed && !restored.shareWithPage)
+            check(WorldPolicy.matches(applied,restored,true))
+            check(!WorldPolicy.matches(applied,restored,false))
+            check(!WorldPolicy.matches(applied.copy(navigation="other"),restored,true))
+            live=slot.copy()
+            check(undo.current()==null)
+            live=slot
+            undo.close()
+            check(!undo.retain(slot,applied.url,applied.url,WorldState.Applied,true))
+            check(undo.current()==null)
+        }
+    }
+
+    @Test fun wholePageUndoRequiresConfirmedWriteAndExactCommittedDocument() {
+        val applied=documentGrant()
+        fun rejected(grant:WorldGrant=applied, surface:EngineSlot=slot, address:String=applied.url,
+                     committed:String?=address, state:WorldState=WorldState.Applied, confirmed:Boolean=true) {
+            val undo=DocumentUndo(grant) { true }
+            check(!undo.retain(surface,address,committed,state,confirmed))
+            check(undo.current()==null)
+        }
+        for(state in WorldState.values()) if(state!=WorldState.Applied) rejected(state=state)
+        rejected(confirmed=false)
+        rejected(grant=applied.copy(restoreAllowed=false))
+        rejected(grant=applied.copy(loadedDocument=false))
+        rejected(grant=documentGrant(PLAN_ROUTE))
+        rejected(surface=slot.copy())
+        rejected(surface=slot.copy(epoch=slot.epoch+1))
+        rejected(address=applied.url+"/next")
+        rejected(committed=null)
+        rejected(committed=applied.url+"/next")
+        val undo=DocumentUndo(applied) { true }
+        check(undo.retain(slot,applied.url,applied.url,WorldState.Applied,true))
+        check(!undo.retain(slot.copy(),applied.url,applied.url,WorldState.Applied,true))
+        check(!undo.retain(slot,applied.url,applied.url,WorldState.Applied,true))
+        check(undo.current()==null)
+    }
+
     @Test fun panelAndRoundingNeverEnlargeTheViewport() {
         val frame=PageWindow(0,100,400,900,0,20,550)
         check(frame.bounds()?.heightPermille==490)

@@ -364,15 +364,33 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         }
         return !discarded && !closed
     }
+    private fun preservePageUndo():Boolean {
+        val bridge=article ?: return false
+        if(failed || paired!=null || pairedRunning) return false
+        permission?.let {
+            return bridge.hasConfirmedUndo && it.initial.url==address && address==committedUrl && it.preserveUndo(slot)
+        }
+        if(!ready) return false
+        val owner=planSession ?: return false
+        val undo=when(owner) {
+            is DocumentUndo -> owner
+            is HarwLocalPagePlan -> DocumentUndo(owner.grant) { slot===it.surface && currentArticle(it.url) }
+            else -> return false
+        }
+        if(!undo.retain(slot,address,committedUrl,bridge.state,bridge.hasConfirmedUndo)) return false
+        if(owner!==undo) {
+            // Detach the provider before invoking potentially reentrant cleanup.
+            planSession=undo
+            runCatching {owner.close()}
+        }
+        return true
+    }
     // Leaving the foreground revokes transmission immediately. Only an
     // acknowledged local undo may survive, never a pending or paired write.
     fun suspendUi(preserveNativeCredentials:Boolean=false) {
         runtime.cancelPendingReload()
         if(closed||discarded||!view.rendererUsable)return
-        val grant=permission
-        val bridge=article
-        if(!closed && !discarded && !failed && grant!=null && bridge?.hasConfirmedUndo==true &&
-            grant.initial.url==address && address==committedUrl && grant.preserveUndo(slot)) {
+        if(preservePageUndo()) {
             localAccess.dismiss()
             sheet=false
             checkBroker(view.credentials.invalidate())
