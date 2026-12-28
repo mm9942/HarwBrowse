@@ -89,3 +89,41 @@ It is not bundled as a server into this APK; real remote Gateway owner
 registration and deployment, physical S26 WebView behavior, sign-in and
 actual provider inference remain separate acceptance checks. No feature or
 route may be represented as working merely because this APK is signed.
+
+### Beta 20 physical feedback and integrated correction
+
+The owner reproduced a reload crash and missing session recovery on her S26.
+No Android crash trace has been supplied; the actual native cause is unproven.
+Explicit reload now revokes and retires the old document and schedules native
+hook removal before queuing the next document-start channel and one native
+reload. Stale or abandoned queued actions cannot reload another document.
+A dead renderer is retired locally immediately; if hosted by Compose, final
+removal/destruction runs after its AndroidView onRelease callback instead of
+while that view is still owned by the UI. Local Browser-Diagnose provides
+Android process exit reason/status/timestamp and WebView version plus normal
+manual reload/renderer event metadata, never URLs, traces or private content.
+
+The address dock again has a leading plus (visible but disabled on a blank
+tab), inset address text, site/settings and an inner compact menu. The tab
+count is still direct; the outside trailing button opens a separate vertical
+stack of circular shortcuts. Back/forward stay together in the inner menu.
+The two menus do not share an open state, and private actions remain scoped.
+
+Active normal sessions now use a separate encrypted bounded recovery vault,
+not the manually approved layout copy. Retain safe HTTPS chapter paths and
+selected tab/ordering, labels, pins and script choice; query, fragment,
+suspicious login/credential paths, POST data, DOM, WebView bundles and
+private/demo tabs are not stored. Only the selected tab can reopen with a
+fresh allowed GET; others remain lazy placeholders until selected. A verified
+initial read is required before writes. The normal history writer serializes
+checkpoint writes and the reload action checkpoints tabs and history before
+entering WebView. New empty history vaults start with recording enabled;
+previous recording choices are preserved and visible. Existing disabled
+recording is not silently overridden. Real Android Keystore/process-crash
+acceptance remains to be verified on device.
+
+Beta 21 candidate: 25 focused recovery/reload/privacy/diagnostics/history
+checks and 17 isolated Chrome/entry/chat panel tests passed; the four real
+Chromium synthetic fixtures passed again, including zero new origin requests
+during capture/apply/undo. The Android exit diagnostic is for subsequent
+device testing; no physical crash cause or repair is claimed.

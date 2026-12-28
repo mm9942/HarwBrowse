@@ -86,6 +86,25 @@ class WebRuntimeTest {
         assertFalse(tab.view.rendererUsable)
     }
 
+    @Test fun rendererDeathWaitsForHostedViewReleaseBeforeDestruction() {
+        val context=RuntimeEnvironment.getApplication()
+        val tab=Tab(context,false,true,true,OriginHistory())
+        val parent=android.widget.FrameLayout(context)
+        parent.addView(tab.view)
+        val shadow=Shadow.extract<ShadowWebView>(tab.view)
+        val failed=object:android.webkit.RenderProcessGoneDetail() {
+            override fun didCrash()=true
+            override fun rendererPriorityAtExit()=0
+        }
+        assertTrue(tab.view.webViewClient.onRenderProcessGone(tab.view,failed))
+        assertTrue(tab.rendererFailed);assertFalse(tab.view.rendererUsable)
+        assertSame(parent,tab.view.parent);assertFalse(shadow.wasDestroyCalled())
+        tab.releaseHostedView(tab.view)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertNull(tab.view.parent);assertTrue(shadow.wasDestroyCalled())
+        tab.releaseHostedView(tab.view);tab.dispose()
+    }
+
     @Test fun preparationExceptionDoesNotCrashOrReplayReload() {
         view.settings.javaScriptEnabled=false;view.settings.blockNetworkLoads=false
         shadow.pushEntryToHistory(url)
@@ -123,6 +142,45 @@ class WebRuntimeTest {
         assertFalse(engine.run(Action.RELOAD,url))
         assertEquals(1,failures)
         assertEquals(0,shadow.reloadInvocations)
+    }
+
+    @Test fun reloadRetiresHooksBeforeInstallingNewWorldAndInvokesNativeOnce() {
+        view.settings.javaScriptEnabled=false;view.settings.blockNetworkLoads=false
+        shadow.pushEntryToHistory(url)
+        val queue=ArrayDeque<()->Unit>()
+        val order=mutableListOf<String>()
+        val engine=WebRuntime(view,false,{active},{order.add("revoke");true},{})
+        fun reload()=engine.enqueueReload(url,{order.add("retire");queue.addLast{order.add("remove-old-hooks")}},
+            {order.add("install-new-world")},{queue.addLast(it);true})
+        assertTrue(reload());assertFalse(reload())
+        assertEquals(0,shadow.reloadInvocations)
+        assertEquals(listOf("revoke","retire"),order)
+        queue.removeFirst()();queue.removeFirst()()
+        assertEquals(listOf("revoke","retire","remove-old-hooks","install-new-world"),order)
+        assertEquals(1,shadow.reloadInvocations)
+    }
+
+    @Test fun actualTabReloadUsesQueuedNativeCommand() {
+        val tab=Tab(RuntimeEnvironment.getApplication(),false,true,false,OriginHistory())
+        val native=Shadow.extract<ShadowWebView>(tab.view)
+        native.pushEntryToHistory(url);tab.address=url
+        tab.reload();tab.reload()
+        assertEquals(0,native.reloadInvocations)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(1,native.reloadInvocations)
+        tab.dispose()
+    }
+
+    @Test fun queuedReloadCannotReplayAfterNavigationOrRendererLoss() {
+        view.settings.javaScriptEnabled=false;view.settings.blockNetworkLoads=false
+        shadow.pushEntryToHistory(url)
+        val queue=ArrayDeque<()->Unit>();var prepared=0
+        val engine=WebRuntime(view,false,{active},{true},{})
+        fun reload()=engine.enqueueReload(url,{},{prepared++},{queue.addLast(it);true})
+        assertTrue(reload());engine.cancelPendingReload();queue.removeFirst()()
+        assertEquals(0,prepared);assertEquals(0,shadow.reloadInvocations)
+        assertTrue(reload());active=false;queue.removeFirst()()
+        assertEquals(0,prepared);assertEquals(0,shadow.reloadInvocations)
     }
 
     @Test fun blockStaleOfflineProfileDriftAndRevokedLoads() {

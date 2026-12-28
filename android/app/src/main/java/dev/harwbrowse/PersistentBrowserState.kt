@@ -126,8 +126,9 @@ internal object OriginHistoryCodec{
 internal class OriginHistoryPersistence(
     private val history:OriginHistory,private val read:suspend ()->List<String>?,
     private val legacy:suspend ()->List<String>?,private val save:suspend (List<String>)->Boolean,
-    private val erase:suspend ()->Boolean
+    private val erase:suspend ()->Boolean,private val defaultRecording:Boolean=false
 ){
+    private val writer=Mutex()
     var ready by mutableStateOf(false)
         private set
     var notice by mutableStateOf("Verlauf wird geladen …")
@@ -142,11 +143,14 @@ internal class OriginHistoryPersistence(
         notice="Verlauf wird auf diesem Gerät gelöscht …"
         clearRequest++
     }
-    suspend fun initialize(){
+    suspend fun initialize()=writer.withLock {initializeLocked()}
+    private suspend fun initializeLocked(){
         val token=history.loadToken()
         val encoded=read()
         if(encoded==null){notice="Verlauf ist nicht lesbar. Vorhandene Daten bleiben unverändert.";return}
-        val snapshot=if(encoded.isEmpty())legacy()?.let(OriginHistoryCodec::legacy) else OriginHistoryCodec.decode(encoded)
+        val snapshot=if(encoded.isEmpty())legacy()?.let(OriginHistoryCodec::legacy)?.let {
+            if(it.visits.isEmpty()&&defaultRecording)it.copy(enabled=true)else it
+        } else OriginHistoryCodec.decode(encoded)
         if(snapshot==null){notice="Gespeicherter Verlauf ist nicht lesbar. Vorhandene Daten bleiben unverändert.";return}
         if(!history.restoreSnapshot(token,snapshot)||clearRequest!=0L)return
         // Persist a header even for an empty migration so an old manual list
@@ -159,7 +163,9 @@ internal class OriginHistoryPersistence(
         ready=true
         notice=""
     }
-    suspend fun persist(snapshot:OriginHistorySnapshot,request:Long){
+    suspend fun persist(snapshot:OriginHistorySnapshot,request:Long)=writer.withLock {persistLocked(snapshot,request)}
+    private suspend fun persistLocked(snapshot:OriginHistorySnapshot,request:Long){
+        if(request<clearRequest)return
         if(request>handled){
             handled=request
             val blank=OriginHistorySnapshot(false,emptyList())

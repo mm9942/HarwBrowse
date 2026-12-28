@@ -38,6 +38,18 @@ class OriginHistoryPersistenceTest{
         assertNotNull(stored);assertFalse(stored!!.isEmpty())
     }
 
+    @Test fun defaultRecordingOnlyAppliesToNewVaultAndFlushSurvivesProcessRestart()=runBlocking {
+        var disk:List<String>?=emptyList()
+        fun owner(history:OriginHistory)=OriginHistoryPersistence(history,{disk},{emptyList()},
+            {disk=it;true},{disk=emptyList();true},defaultRecording=true)
+        val first=OriginHistory {100L};val a=owner(first);a.initialize();assertTrue(first.enabled)
+        first.committed("https://reader.example.com");a.persist(first.snapshot(),a.clearRequest)
+        val reopened=OriginHistory();val b=owner(reopened);b.initialize();assertTrue(reopened.enabled)
+        assertEquals(listOf("https://reader.example.com"),reopened.entries.toList())
+        reopened.enabled=false;b.persist(reopened.snapshot(),b.clearRequest)
+        val optedOut=OriginHistory();owner(optedOut).initialize();assertFalse(optedOut.enabled)
+    }
+
     @Test fun failedReadIsNotOverwrittenAndClearIsExplicit()=runBlocking{
         var saves=0
         var deletes=0

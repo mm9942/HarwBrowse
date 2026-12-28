@@ -55,13 +55,14 @@ internal val preferenceItems=listOf(
     Triple("chat","chat","Chat und API"),
     Triple("sdk","more","Harwness und Verbindungen"),
     Triple("extensions","more","Erweiterungen"),
-    Triple("login","eye","Passkeys und Autofill")
+    Triple("login","eye","Passkeys und Autofill"),
+    Triple("diagnostics","more","Browser-Diagnose")
 )
 
 // Private browsing must not open the normal profile's saved browsing,
 // AI, credential or layout data through either a menu or a settings search.
 internal fun settingAllowed(route:String,privateMode:Boolean):Boolean =
-    !privateMode || route !in setOf("tabs","history","favorites","memory","model","chat","sdk","login")
+    !privateMode || route !in setOf("tabs","history","favorites","memory","model","chat","sdk","login","diagnostics")
 
 @Composable
 internal fun SettingsHome(open:(String)->Unit,close:()->Unit,privateMode:Boolean=false) {
@@ -73,7 +74,7 @@ internal fun SettingsHome(open:(String)->Unit,close:()->Unit,privateMode:Boolean
             "Browser" to listOf("home","tabs","favorites","history","find"),
             "Harwness" to listOf("model","chat","memory","sdk"),
             "Datenschutz und Sicherheit" to listOf("privacy","routes","permissions","storage","login"),
-            "Erweiterungen" to listOf("extensions")
+            "Erweiterungen" to listOf("extensions","diagnostics")
         )
     }
     val details=remember {

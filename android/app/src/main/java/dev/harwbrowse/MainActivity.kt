@@ -62,6 +62,24 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         private set
     private var failed = false
     var address by mutableStateOf("")
+    private var recoveryUrl by mutableStateOf<String?>(null)
+    val restoredPending get()=recoveryUrl!=null
+    fun prepareRecovered(row:RecoveryTab):Boolean {
+        if(isPrivate||demo||closed||discarded||address.isNotEmpty()||
+            (ActiveSessionCodec.safeUrl(row.url)!=row.url && directOrigin(row.url)!=row.url))return false
+        pinned=row.pinned;category=row.category;topic=row.topic;workLabel=row.workLabel
+        if(row.url.isNotEmpty()) {
+            address=row.url;origin=directOrigin(row.url)?:return false
+            recoveryUrl=row.url;ready=false
+        }
+        return true
+    }
+    fun resumeRecovered():Boolean {
+        val expected=recoveryUrl?:return false
+        if(address!=expected||!tryNavigate(expected))return false
+        recoveryUrl=null
+        return true
+    }
     var status by mutableStateOf("Original")
     var ready by mutableStateOf(false)
     var busy by mutableStateOf(false)
@@ -335,6 +353,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     // Leaving the foreground revokes transmission immediately. Only an
     // acknowledged local undo may survive, never a pending or paired write.
     fun suspendUi(preserveNativeCredentials:Boolean=false) {
+        runtime.cancelPendingReload()
         if(closed||discarded||!view.rendererUsable)return
         val grant=permission
         val bridge=article
@@ -383,6 +402,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                 if(closed || discarded) return true
                 val target=r.url.toString()
                 if (r.isForMainFrame) {
+                    runtime.cancelPendingReload()
                     if(!this@Tab.revoke() || !allowsNavigation(demo,target)) return true
                     preparePage(target)
                 }
@@ -426,12 +446,16 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             override fun onRenderProcessGone(v:WebView,detail:RenderProcessGoneDetail):Boolean {
                 // Android explicitly requires disposing this unusable WebView.
                 // Returning false would allow the renderer crash to kill the app.
+                if(!isPrivate && !demo && !rendererFailed)runCatching {
+                    BrowserExitDiagnostics.noteRenderer(context,detail.didCrash(),detail.rendererPriorityAtExit())
+                }
                 rendererGone(v)
                 return true
             }
 
             override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) {
                 if(closed || discarded) return
+                runtime.cancelPendingReload()
                 if(!revoke()) {
                     if(!closed&&!discarded&&view.rendererUsable)runCatching {v.stopLoading()}
                     return
@@ -544,6 +568,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     fun tryNavigate(url:String):Boolean = navigateDirect(url,null)
 
     private fun navigateDirect(url:String,reopening:(()->Boolean)?):Boolean {
+        runtime.cancelPendingReload()
         return try {
             if(closed||discarded||busy||!networkReady||demo||!view.rendererUsable||!allowsNavigation(false,url)||!revoke())return false
             if(!runtime.admits(url)) return false
@@ -559,6 +584,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
             invalidateDocument(url)
             if(reopening==null) preparePage(url)
             view.loadUrl(url)
+            recoveryUrl=null
             address = url
             origin = "Wird geladen …"
             siteIcon = null
@@ -576,6 +602,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         failed=true;origin="Ladefehler"
     }
     private fun move(offset: Int) {
+        runtime.cancelPendingReload()
         if(!demo) {
             runtime.run(if(offset<0) WebRuntime.Action.BACK else WebRuntime.Action.FORWARD,address)
             return
@@ -592,8 +619,13 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     override fun previous() = move(-1)
     override fun next() = move(1)
     override fun reload() {
+        if(restoredPending) {resumeRecovered();return}
         if(!demo) {
-            if(!runtime.run(WebRuntime.Action.RELOAD,address))
+            val expected=address
+            if(!runtime.enqueueReload(expected,
+                {if(!isPrivate)BrowserExitDiagnostics.noteReload(context);invalidateDocument(null);retireStandby()},
+                {preparePage(expected)},
+                { work -> android.os.Handler(android.os.Looper.getMainLooper()).post {work()} }))
                 Toast.makeText(context,"Website konnte nicht neu geladen werden.",Toast.LENGTH_SHORT).show()
             return
         }
@@ -666,6 +698,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     private fun rendererGone(v:WebView) {
         if(rendererFailed || v!==view)return
         closed=true;rendererFailed=true;discarded=true;failed=true;ready=false;busy=false
+        runtime.cancelPendingReload()
         origin="WebView beendet";committedUrl=null
         runCatching {document.close()}
         runCatching {searchHost.rendererGone()}
@@ -678,15 +711,28 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         runCatching {oldArticle?.rendererGone()}
         runCatching {releasePermit()}
         runCatching {editor?.cancelRestore();editor?.revoke()};editor=null
-        // Do not call stopLoading, reload, or evaluateJavascript on a dead renderer.
-        runCatching {(v.parent as? android.view.ViewGroup)?.removeView(v)}
-        runCatching {v.destroy()}
-        runCatching {privateProfile?.retire()}
-        Toast.makeText(context,"WebView wurde beendet. Die App bleibt geöffnet; öffne die Seite erneut.",Toast.LENGTH_LONG).show()
+        // A Compose AndroidView still owns an attached view until onRelease.
+        // Never destroy it inside the renderer's native callback, while that
+        // holder may still issue layout or detach callbacks. Inactive views
+        // already detached have no such owner; queue the same final release.
+        if(v.parent==null)releaseHostedView(v)
+        runCatching {Toast.makeText(context,"WebView wurde beendet. Die App bleibt geöffnet; öffne die Seite erneut.",Toast.LENGTH_LONG).show()}
+    }
+
+    private var rendererReleasePosted=false
+    fun releaseHostedView(v:WebView) {
+        if(v!==view || !rendererFailed || rendererReleasePosted)return
+        rendererReleasePosted=true
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {(v.parent as? android.view.ViewGroup)?.removeView(v)}
+            runCatching {v.destroy()}
+            runCatching {privateProfile?.retire()}
+        }
     }
 
     fun dispose() {
-        if (closed) return
+        runtime.cancelPendingReload()
+        if (closed) {if(rendererFailed)releaseHostedView(view);return}
         closed = true
         runCatching {searchHost.dispose()}
         runCatching {document.close()}
@@ -910,13 +956,18 @@ class MainActivity : ComponentActivity() {
             read={withContext(Dispatchers.IO){OriginHistoryCodec.vault.read(applicationContext)}},
             legacy={withContext(Dispatchers.IO){Favorites.history.read(applicationContext)}},
             save={rows->withContext(Dispatchers.IO){OriginHistoryCodec.vault.save(applicationContext,rows)}},
-            erase={withContext(Dispatchers.IO){Favorites.history.delete(applicationContext)&&OriginHistoryCodec.vault.delete(applicationContext)}})}
+            erase={withContext(Dispatchers.IO){Favorites.history.delete(applicationContext)&&OriginHistoryCodec.vault.delete(applicationContext)}},
+            defaultRecording=true)}
         LaunchedEffect(historyStore){
             historyStore.initialize()
             snapshotFlow{historyLog.snapshot() to historyStore.clearRequest}.collect{(snapshot,request)->
                 historyStore.persist(snapshot,request)
             }
         }
+        val recoveryStore=remember {ActiveSessionPersistence.device(applicationContext)}
+        var restoreEnabled by remember {mutableStateOf(true)}
+        var restoreReady by remember {mutableStateOf(false)}
+        var pendingReload by remember {mutableStateOf<Tab?>(null)}
         val favoriteStore=remember {PersistentFavorites(
             read={withContext(Dispatchers.IO){Favorites.saved.read(applicationContext)}},
             save={rows->withContext(Dispatchers.IO){Favorites.saved.save(applicationContext,rows)}})}
@@ -967,6 +1018,10 @@ class MainActivity : ComponentActivity() {
         val normalRows=rows.filterNot{it.privateScope}
         val record=historyLog.enabled
         val selectedTab=tab.id
+        fun activeSnapshot()=ActiveSessionCodec.capture(restoreEnabled,tabs.map {item->
+            if(item.isPrivate||item.demo)RecoverySource("",item.isPrivate,item.demo,false)
+            else RecoverySource(item.address,false,false,item.scripts,item.pinned,item.category,item.topic,item.workLabel)
+        },tabs.indexOf(tab))
         SideEffect {
             ledger.recordSelections(record)
             for(key in engines.keys.toList()) if(normalRows.none {it.id==key}) engines.remove(key)?.let {ledger.close(it)}
@@ -1010,10 +1065,46 @@ class MainActivity : ComponentActivity() {
             selectionCounter++
             item.selected=selectionCounter
             tab=item
+            if(item.restoredPending)item.resumeRecovered()
             page=""
             stack.clear()
             mode=if(mode==ChatView.Full) ChatView.Bubble else mode
             dock=if(!item.demo && item.address.isEmpty()) Dock.Expanded else Dock.Idle
+        }
+        // Hydrate only after a verified read. Never replace a tab the user
+        // started while the encrypted vault was opening. Restored unselected
+        // tabs are lazy placeholders; only the selected tab performs a GET.
+        LaunchedEffect(recoveryStore) {
+            val loaded=recoveryStore.load()?:return@LaunchedEffect
+            restoreEnabled=loaded.enabled
+            if(loaded.enabled && loaded.tabs.isNotEmpty()) {
+                val initial=tab
+                val replace=tabs.size==1 && initial.address.isEmpty() && !initial.isPrivate && !initial.demo &&
+                    page.isEmpty() && mode==ChatView.Web && dock!=Dock.Address
+                val capacity=if(replace)8 else 8-tabs.size
+                if(loaded.tabs.size>capacity){recoveryStore.interruptedRestoration();return@LaunchedEffect}
+                val candidates=mutableListOf<Tab>()
+                for(row in loaded.tabs) {
+                    val item=createBrowserTab(false,row.scripts&&scripts,false)
+                    if(item==null || !item.prepareRecovered(row)) {
+                        item?.dispose();candidates.forEach{it.dispose()}
+                        recoveryStore.interruptedRestoration();return@LaunchedEffect
+                    }
+                    candidates.add(item)
+                }
+                if(replace) {
+                    dispatch.invalidate();tabs.clear();tabs.addAll(candidates)
+                    val next=candidates[loaded.selected];tab=next;next.selected=++selectionCounter
+                    manualOrder=candidates.map{it.id}
+                    if(next.restoredPending&&networkReady)next.resumeRecovered()
+                    dock=if(next.address.isEmpty())Dock.Expanded else Dock.Idle
+                    window.decorView.post {initial.dispose()}
+                }else{tabs.addAll(candidates)}
+            }
+            restoreReady=true
+            snapshotFlow{activeSnapshot()}.collect {snapshot->
+                if(snapshot==activeSnapshot())recoveryStore.save(snapshot)
+            }
         }
         fun visit(value:String,newTab:Boolean=false):Boolean {
             val ticket = dispatch.begin(tab.slot)
@@ -1157,7 +1248,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "tabs" -> dock=if(dock==Dock.Tabs) Dock.Expanded else Dock.Tabs
-                "quick" -> dock=if(dock==Dock.Quick || dock==Dock.More) Dock.Expanded else Dock.Quick
+                "quick" -> dock=if(dock==Dock.Quick) Dock.Expanded else Dock.Quick
                 "find" -> {stack.clear();page="";dismiss();finding=true}
                 "translate","paragraph" -> {
                     dismiss()
@@ -1179,7 +1270,7 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this,"Öffne in Android die Einstellungen für Passwörter, Passkeys und Autofill.",Toast.LENGTH_LONG).show()
                 }
                 "revoke" -> { dismiss(); tab.revoke() }
-                "more" -> dock=Dock.More
+                "more" -> dock=if(dock==Dock.More) Dock.Expanded else Dock.More
                 "manage" -> {filter="";show("manage")}
                 "closeChat" -> {session.invalidateDirect();chatOpen=false;mode=ChatView.Web;session.pane="";dock=if(home)Dock.Expanded else Dock.Idle}
                 "chat" -> {
@@ -1187,19 +1278,40 @@ class MainActivity : ComponentActivity() {
                     else {chatOpen=true;mode=ChatView.Full;page="";stack.clear();dock=Dock.Idle}
                 }
                 "reload" -> {
-                    if(tab.rendererFailed) {
-                        val old=tab
-                        val replacement=createBrowserTab(false,old.scripts,old.isPrivate)
-                        val index=tabs.indexOf(old)
-                        if(replacement!=null && index>=0 && replacement.tryNavigate(old.address)) {
-                            tabs[index]=replacement;tab=replacement
-                            manualOrder=manualOrder.map {if(it==old.id) replacement.id else it}
-                        } else {
-                            replacement?.dispose()
-                            Toast.makeText(this,"Website konnte nicht neu geöffnet werden.",Toast.LENGTH_SHORT).show()
-                        }
-                    } else if(!tab.busy)tab.reload()
+                    val current=tab
+                    val selectedSlot=current.slot
+                    val selectedAddress=current.address
                     dismiss()
+                    fun performReload() {
+                        if(tab!==current || current.slot!==selectedSlot || current.address!=selectedAddress || current !in tabs)return
+                        if(current.rendererFailed) {
+                            val replacement=createBrowserTab(false,current.scripts,current.isPrivate)
+                            val index=tabs.indexOf(current)
+                            if(replacement!=null && index>=0 && replacement.tryNavigate(current.address)) {
+                                replacement.pinned=current.pinned;replacement.category=current.category
+                                replacement.topic=current.topic;replacement.workLabel=current.workLabel
+                                replacement.selected=current.selected
+                                tabs[index]=replacement;tab=replacement
+                                manualOrder=manualOrder.map {if(it==current.id) replacement.id else it}
+                                window.decorView.post{current.dispose()}
+                            } else {
+                                replacement?.dispose()
+                                Toast.makeText(this,"Website konnte nicht neu geöffnet werden.",Toast.LENGTH_SHORT).show()
+                            }
+                        }else if(!current.busy)current.reload()
+                    }
+                    if(current.isPrivate||current.demo)performReload()
+                    else if(pendingReload==null) {
+                        pendingReload=current
+                        scope.launch {
+                            try {
+                                if(restoreReady && restoreEnabled && !recoveryStore.save(activeSnapshot()))
+                                    Toast.makeText(this@MainActivity,"Tab-Sicherung nicht bestätigt.",Toast.LENGTH_SHORT).show()
+                                historyStore.persist(historyLog.snapshot(),historyStore.clearRequest)
+                                performReload()
+                            }finally{if(pendingReload===current)pendingReload=null}
+                        }
+                    }
                 }
                 "close" -> {closeTab(tab);dock=Dock.Expanded}
                 "star" -> {
@@ -1330,9 +1442,18 @@ class MainActivity : ComponentActivity() {
                                         Button({action("reload")}) {Text("Website neu öffnen")}
                                     }
                                 }
+                                else if(tab.restoredPending) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                                    Column(Modifier.padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                                        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                                        Text("Tab wiederhergestellt",style=MaterialTheme.typography.titleLarge)
+                                        Text("Die sichere Adresse wurde verschlüsselt gesichert. Die Website wird erst beim Öffnen geladen.")
+                                        Button({tab.resumeRecovered()},enabled=networkReady){Text("Website öffnen")}
+                                    }
+                                }
                                 else if(!tab.discarded) key(tab.id) {
                                     val current=tab
-                                    AndroidView(factory={current.view},modifier=Modifier.fillMaxSize())
+                                    AndroidView(factory={current.view},modifier=Modifier.fillMaxSize(),onReset=null,
+                                        onRelease={current.releaseHostedView(it)})
                                     DisposableEffect(current) {
                                         val view=current.view
                                         val threshold=4*view.resources.displayMetrics.density
@@ -1397,7 +1518,9 @@ class MainActivity : ComponentActivity() {
                                         androidx.compose.foundation.interaction.MutableInteractionSource()
                                     }) {dismiss()})
                                 if(dock==Dock.Tabs) QuickTabSwitcher(tabs,tab,rows,grouped,if(tab.isPrivate)emptyList() else sleeping,chatOpen&&!tab.isPrivate,chat,::activate,::closeTab,::restore,::action)
-                                if(dock==Dock.Quick || dock==Dock.More)
+                                if(dock==Dock.Quick) QuickActions(home,!tab.isPrivate && directOrigin(tab.origin)==tab.origin,
+                                    tab.origin in favorites,tab.demo,tab.article?.hasConfirmedUndo==true,mode,tab.isPrivate,::action)
+                                if(dock==Dock.More)
                                     BrowserMenu(home,!tab.isPrivate && directOrigin(tab.origin)==tab.origin,
                                         tab.origin in favorites,tabs.size>1 && !tab.busy,tab.demo,tab.article?.hasConfirmedUndo==true,mode,tab.back,tab.forward,
                                         tabs.size<8 && !tab.busy,networkReady && tabs.size<8 && !tab.busy,tab.isPrivate,::action)
@@ -1450,12 +1573,13 @@ class MainActivity : ComponentActivity() {
                                     dockHeight = { dockPx = it },
                                     count = tabs.size+(if(source.isPrivate)0 else sleeping.size+(if(chatOpen)1 else 0)),
                                     hasSite = !home && directOrigin(source.origin)==source.origin,
+                                    canNew = !home && tabs.size<8 && !source.busy,
                                     chromeAction = ::action
                                 )
                             }
                         } else if(!chat && !tab.sheet) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {dockPx=it.height}) {
                             BrowserDock(dock,if(home)"" else tab.origin,tabs.size+(if(tab.isPrivate)0 else sleeping.size+(if(chatOpen)1 else 0)),
-                            mode==ChatView.Bubble,::action)
+                            mode==ChatView.Bubble,!home && tabs.size<8 && !tab.busy,::action)
                         }
                         if(finding && !home && !chat && !tab.sheet && !tab.discarded && tab.ready) {
                             Box(Modifier.align(Alignment.BottomCenter)) { PageFind(tab) {finding=false} }
@@ -1472,7 +1596,11 @@ class MainActivity : ComponentActivity() {
                 }
                 else -> ScreenPage(if(page=="siteInfo")"Website-Informationen" else preferenceItems.firstOrNull {it.first==page}?.third ?: "Einstellungen",::leavePage) {
                     when(page) {
+                        "diagnostics" -> if(!tab.isPrivate) BrowserExitDiagnosticsPanel()
                         "tabs" -> {
+                            if(restoreReady)PreferenceSwitch("Normale Tabs automatisch wiederherstellen",restoreEnabled){restoreEnabled=it}
+                            Text("Sichere Adressen, Auswahl und Tab-Beschriftungen bleiben lokal verschlüsselt; private Tabs und Zugangsdaten nicht.")
+                            if(recoveryStore.notice.isNotBlank())Text(recoveryStore.notice,style=MaterialTheme.typography.bodySmall)
                             PreferenceSwitch("Schnellansicht nach Domain gruppieren",grouped) {
                                 grouped=it;prefs.edit().putBoolean("grouped",it).apply()
                             }
@@ -1512,6 +1640,7 @@ class MainActivity : ComponentActivity() {
                         }
                         "history" -> {
                             if(historyStore.ready)PreferenceSwitch("Verlauf auf diesem Gerät speichern",historyLog.enabled) {historyLog.enabled=it}
+                            if(historyStore.ready&&!historyLog.enabled)Text("Die Aufzeichnung ist pausiert. Aktiviere sie für neue normale Verlaufseinträge.",style=MaterialTheme.typography.bodySmall)
                             if(historyStore.notice.isNotBlank())Text(historyStore.notice,style=MaterialTheme.typography.bodySmall,
                                 color=MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Nur besuchte Domains, Aufrufzahl und letzter Besuch. Kein Seiteninhalt, keine Login-Daten und kein privater Verlauf.",

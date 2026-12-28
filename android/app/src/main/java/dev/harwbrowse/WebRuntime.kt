@@ -44,11 +44,65 @@ internal class WebRuntime(
     }
 
     private var dispatching=false
+    private var pendingReload:Any?=null
+
+    /** Abandon queued work before selecting a different document or view. */
+    fun cancelPendingReload() { pendingReload=null }
+
+    /** A reload is two UI turns, not native hook mutation during a reload.
+     * retire() releases local authority and posts old hook removal first;
+     * the queued dispatch installs a new generation only after that removal.
+     * One exact current history entry, one native reload, no implicit retry. */
+    fun enqueueReload(expectedAddress:String, retire:()->Unit, install:()->Unit,
+                      enqueue:(()->Unit)->Boolean):Boolean {
+        if(dispatching || pendingReload!=null)return false
+        dispatching=true
+        val ticket=Any()
+        var retired=false
+        var queued=false
+        try {
+            val url=target(Action.RELOAD,expectedAddress)?:return false
+            if(!revoke() || target(Action.RELOAD,expectedAddress)!=url)return false
+            pendingReload=ticket
+            retired=true
+            retire()
+            if(pendingReload!==ticket)return false
+            queued=enqueue run@{
+                if(pendingReload!==ticket)return@run
+                dispatching=true
+                var sent=false
+                try {
+                    if(target(Action.RELOAD,expectedAddress)!=url)return@run
+                    install()
+                    if(pendingReload!==ticket || target(Action.RELOAD,expectedAddress)!=url)return@run
+                    view.reload()
+                    sent=true
+                }catch(_:RuntimeException){
+                    // No second command after a failed/ambiguous native dispatch.
+                }finally{
+                    if(pendingReload===ticket) {
+                        pendingReload=null
+                        if(!sent)runCatching(onPreparationFailed)
+                    }
+                    dispatching=false
+                }
+            }
+            return queued
+        }catch(_:RuntimeException){
+            return false
+        }finally{
+            if(!queued && pendingReload===ticket){
+                pendingReload=null
+                if(retired)runCatching(onPreparationFailed)
+            }
+            dispatching=false
+        }
+    }
 
     fun run(action:Action,expectedAddress:String):Boolean {
         // A pre-load callback can synchronously re-enter the UI. Do not let a
         // nested native command mutate the same WebView transaction.
-        if(dispatching)return false
+        if(dispatching || pendingReload!=null)return false
         dispatching=true
         var prepared=false
         var sent=false

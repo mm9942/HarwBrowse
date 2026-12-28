@@ -15,19 +15,16 @@ import androidx.compose.ui.unit.dp
 class ChromeParityTest {
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
     private fun dock(address:String) {
-        val controls=listOf(address,"Einstellungen","Menü","Tabs").map { label ->
+        val controls=listOf("Neuer Tab",address,"Einstellungen","Menü","Tabs","Schnellaktionen").map { label ->
             ui.onNodeWithContentDescription(label).assertIsDisplayed()
-                .assertWidthIsAtLeast(if(label==address) 120.dp else 40.dp)
-                .assertHeightIsAtLeast(if(label==address || label=="Tabs")48.dp else 40.dp)
+                .assertWidthIsAtLeast(if(label==address) 52.dp else 34.dp)
+                .assertHeightIsAtLeast(if(label==address || label=="Tabs" || label=="Schnellaktionen")48.dp else 40.dp)
                 .fetchSemanticsNode().boundsInRoot
         }
         check(controls.zipWithNext().all {(a,b)->a.right<=b.left &&
             kotlin.math.abs(a.center.y-b.center.y)<=1f})
-        // Two equal-height end caps; the gap before tab count matches the
-        // gap between the settings and menu glyph buttons.
-        check(kotlin.math.abs(controls[2].left-controls[1].right-
-            (controls[3].left-controls[2].right))<=3f)
-        ui.onNodeWithContentDescription("Neuer Tab").assertDoesNotExist()
+        check(kotlin.math.abs(controls[4].height-controls[5].height)<=2f)
+        ui.onNodeWithContentDescription("Neuer Tab").assertIsNotEnabled()
         ui.onNodeWithContentDescription("Zurück").assertDoesNotExist()
         ui.onNodeWithContentDescription("Vor").assertDoesNotExist()
     }
@@ -61,6 +58,18 @@ class ChromeParityTest {
         ui.onNodeWithContentDescription("Tabs").performClick()
         ui.onNodeWithText("Offene Tabs").assertIsDisplayed()
         ui.onNodeWithContentDescription("Tab hinzufügen").assertExists()
+    }
+    @Test @Config(qualifiers="w390dp-h820dp") fun outerQuickActionsAndInnerMenuAreIndependent() {
+        ui.onNodeWithContentDescription("Schnellaktionen").performClick()
+        ui.onNodeWithContentDescription("Chat").assertIsDisplayed()
+        ui.onNodeWithText("Zurück").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Menü").performClick()
+        ui.onNodeWithContentDescription("Erweitertes Menü").assertDoesNotExist()
+        ui.onNodeWithText("Zurück").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Schnellaktionen").performClick()
+        ui.onNodeWithText("Zurück").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Erweitertes Menü").performClick()
+        ui.onNodeWithText("Zurück").assertIsDisplayed()
     }
     @Test fun quickOrderIgnoresManagerPinAndSelection() {
         val a=TabRow("a","https://safe.invalid","A",0,8L,30L,true,"a")
