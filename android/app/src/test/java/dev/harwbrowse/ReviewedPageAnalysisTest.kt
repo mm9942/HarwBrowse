@@ -30,6 +30,8 @@ class ReviewedPageAnalysisTest {
         var checks = review.checks.map { it.copy(inputBytes = 430) }
         var live = frame
         var account = true
+        var roleFence = true
+        var invalidateAfterTranslation = false
         var ok = true
         var applyCount = 0
         var closed = false
@@ -37,6 +39,7 @@ class ReviewedPageAnalysisTest {
         var consent: suspend (CandidateReview) -> Boolean = { true }
 
         override fun accountCurrent() = account
+        override suspend fun rolesCurrent() = roleFence
         override fun close() { closed = true }
         override suspend fun analyze(index: Int, capture: suspend () -> RenderIr) {
             check(capture() === frame)
@@ -50,6 +53,7 @@ class ReviewedPageAnalysisTest {
         override suspend fun translate(capture: suspend () -> RenderIr): List<String> {
             check(capture() === frame)
             events += "translate"
+            if (invalidateAfterTranslation) roleFence = false
             return listOf("Menu", "Hana", "is here.")
         }
         override suspend fun prepareChecks(fresh: RenderIr): List<AnalysisCall> {
@@ -65,7 +69,7 @@ class ReviewedPageAnalysisTest {
         suspend fun run(approved: PageAnalysisReview = review) {
             try {
                 dispatchReviewedDocument(frame, current = { !closed && account },
-                    verifySource = { live === frame },
+                    verifySource = { live === frame && rolesCurrent() },
                     execute = { _, verify ->
                         executeReviewed(approved, { check(verify()); live }) {
                             events += "consent"
@@ -130,6 +134,33 @@ class ReviewedPageAnalysisTest {
         rejected.ok = false
         check(runCatching { rejected.run() }.isFailure)
         check("verify" in rejected.events && rejected.applyCount == 0)
+    }
+
+    @Test fun configuredRolesRequireReviewEvenWhenOneIsUnavailable() {
+        val t = PageAnalysisRole.Terminology
+        val v = PageAnalysisRole.Verification
+        val config = PageRoleConfiguration(setOf(t, v), setOf(t))
+        check(!config.permitsExistingAutoRule())
+        check(!config.canPrepare(config.configured))
+        check(config.canPrepare(setOf(t)))
+        check(config.canPrepare(emptySet()))
+        check(!config.canPrepare(setOf(PageAnalysisRole.Continuity)))
+        check(PageRoleConfiguration(emptySet(), emptySet()).permitsExistingAutoRule())
+    }
+
+    @Test fun workflowRoleFenceCannotBeReplacedAfterQuoteOrConsent() = runBlocking {
+        val stale = Fixture()
+        stale.roleFence = false
+        check(runCatching { stale.run() }.isFailure)
+        check(stale.events.isEmpty() && stale.applyCount == 0)
+        val changedBetweenStages = Fixture()
+        changedBetweenStages.invalidateAfterTranslation = true
+        check(runCatching { changedBetweenStages.run() }.isFailure)
+        check("quote" !in changedBetweenStages.events && changedBetweenStages.applyCount == 0)
+        val changedDuringConsent = Fixture()
+        changedDuringConsent.consent = { changedDuringConsent.roleFence = false; true }
+        check(runCatching { changedDuringConsent.run() }.isFailure)
+        check("verify" !in changedDuringConsent.events && changedDuringConsent.applyCount == 0)
     }
 
     @Test fun cancellationWhileWaitingForVerificationDoesNotApply() = runBlocking {

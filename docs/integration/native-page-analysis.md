@@ -1,7 +1,7 @@
 # Browser page analysis with the common mobile SDK
 
-This source targets Harwness `8d18f3bcb29883c14c863a9ee6cb4685dd9cfa14` and the
-[app adapter contract](https://github.com/mm9942/Harwness/blob/8d18f3bcb29883c14c863a9ee6cb4685dd9cfa14/mobile/APP-ADAPTER.md).
+This source targets Harwness `9d50ebd7d483ccbb0961ae1572aa42803419b124` and the
+[app adapter contract](https://github.com/mm9942/Harwness/blob/9d50ebd7d483ccbb0961ae1572aa42803419b124/mobile/APP-ADAPTER.md).
 It is independent of the earlier per-role prototype. Apply this commit alone to
 Browser `e58227f355c7268036f121095cc71af548ef16d3` or a compatible descendant.
 Before compiling the matching SDK variant, include the account owner's
@@ -10,32 +10,17 @@ parameter immediately before the trailing admission callback.
 
 ## Activation
 
-The current common SDK pin predates these UniFFI types. Both builds without a
-common SDK and builds with the old checked export select the unavailable stub.
-The existing digest, source allowlist and revision checks are unchanged.
-
-1. Regenerate and independently verify the common Android SDK. Update the normal
-   Browser export pins. Keep `analysisSourceRevision` aligned with the exact
-   reviewed native source. Only that verified export selects
-   `src/withPageAnalysisSdk`.
-2. Compile and verify the new binding surface with the UI gate closed. From
-   `android/` the focused commands for the integration owner are
-
-   ```sh
-   gradle :app:testDebugUnitTest --tests dev.harwbrowse.ReviewedPageAnalysisTest
-   gradle -PharwCommonAppSdk="$SDK_DIR" :app:compileDebugKotlin :app:testDebugUnitTest --tests dev.harwbrowse.ReviewedPageAnalysisTest --tests dev.harwbrowse.ReviewedDocumentDispatchTest --tests dev.harwbrowse.ExternalDocumentBatchesTest
-   ```
-
-3. After binding verification, explicitly enable `HarwPageAnalysis.available`
-   only in the matching SDK source set. Coordinate the settings capability
-   projection separately. No settings capabilities or account policies are
-   changed by this patch. Verify with synthetic data on a supported device
-   before allowing real provider traffic.
+Only the digest-pinned common SDK, regenerated from the exact Harwness
+revision above, selects the analysis source set. Builds without it use the
+unavailable stub. The native role-fence regression and Kotlin workflow tests
+must pass; this is not physical-device acceptance or proof of a real account
+response. Incremental Kotlin compilation can retain old source roots after an
+SDK export directory switch; use a full non-incremental compile for the pinned
+export.
 
 ## Manual workflow
 
-The page sheet starts with all additional roles off. Automatic site dispatch
-can only reach the existing document permit. Selecting any role replaces the
+The page sheet loads configured extra roles and selects them for review. If a configured role is unavailable, the user must explicitly deselect it or fix the configuration. The existing automatic site rule pauses whenever extra roles are configured or cannot be checked; it cannot authorize these extra calls. Selecting any role replaces the
 unsent ordinary permit after a successful local quote. The user then sees
 the exact text, ranges, recipients, models, masked account suffixes, hint
 destination, request total, JSON byte budget and output ceiling. There is no
@@ -75,9 +60,10 @@ site-rule grant for the combined route. A failed quote stops the operation.
   lease and cancels outstanding native permits. Only the existing document
   fence can apply the final complete patch. There is no repair or retry.
 
-Native generation checks apply within each issued permit. The preview and
-actual document reviews expose route and budget fields, without a cross-permit
-generation identifier. The host compares those fields and rechecks assignments
-and the Browser account revision throughout. A replacement and restoration of
-the same local binding between separate permits cannot be distinguished from
-the public review fields alone.
+Native role generations are captured once before the quote in the
+same adapter session and checked on IO before and after the provider handoffs,
+new permits, source validation and final patch. Restoring an old assignment
+after an intermediate change does not restore authority. The ordinary
+document route retains its original source and provider checks. This is a
+workflow-wide admission fence, not an external account grant or proof of
+real-device delivery.

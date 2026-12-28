@@ -159,7 +159,8 @@ internal fun BrowserProviderSettings(account:TranslationAccount) {
     val models=state.catalog(SystemClock.elapsedRealtime()).map{it.slug}
     val external=if(ref!=null && state.eligible(SystemClock.elapsedRealtime()) && models.isNotEmpty())
         listOf(dev.harw.mobile.AppExternalProvider("chatgpt-plan",ref,"ChatGPT",models,
-            setOf(dev.harw.mobile.AppProviderRole.TRANSLATION,dev.harw.mobile.AppProviderRole.CHAT))) else emptyList()
+            (if(dev.harwbrowse.HarwPageAnalysis.available) dev.harw.mobile.AppProviderRole.entries.toSet()
+             else setOf(dev.harw.mobile.AppProviderRole.TRANSLATION,dev.harw.mobile.AppProviderRole.CHAT)))) else emptyList()
     var runtime by remember {mutableStateOf<Boolean?>(null)}
     LaunchedEffect(Unit){runtime=dev.harwbrowse.HarwPageProvider.runtimeAvailable()}
     @Composable fun accountContent() {

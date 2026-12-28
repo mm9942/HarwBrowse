@@ -10,6 +10,17 @@ internal enum class PageAnalysisRole(val title: String) {
     Terminology("Begriffe und Namen"), Continuity("Beziehungen"), Verification("Überprüfung")
 }
 
+/** Configuration discovery is a read-only hint, not a provider grant.
+ * Configured but unavailable roles remain visible and selected until the user
+ * explicitly removes them from this page review. */
+internal data class PageRoleConfiguration(
+    val configured: Set<PageAnalysisRole>, val executable: Set<PageAnalysisRole>
+) {
+    init { require(executable.all { it in configured }) }
+    fun canPrepare(roles: Set<PageAnalysisRole>) = roles.all { it in executable }
+    fun permitsExistingAutoRule() = configured.isEmpty()
+}
+
 internal data class AnalysisRange(val role: PageAnalysisRole, val first: Int, val count: Int)
 internal data class AnalysisCall(
     val range: AnalysisRange, val choice: HarwPageChoice, val endpoint: String,
@@ -138,6 +149,7 @@ internal data class CandidateReview(val values: List<String>, val calls: List<An
 internal interface PageAnalysisJob : AutoCloseable {
     val review: PageAnalysisReview
     fun accountCurrent(): Boolean
+    suspend fun rolesCurrent(): Boolean
     suspend fun analyze(index: Int, capture: suspend () -> RenderIr)
     suspend fun finishAnalysis(fresh: RenderIr): HarwDocumentReview
     suspend fun translate(capture: suspend () -> RenderIr): List<String>
@@ -157,7 +169,7 @@ internal suspend fun PageAnalysisJob.executeReviewed(
         currentCoroutineContext().ensureActive()
         val live = capture()
         currentCoroutineContext().ensureActive()
-        check(live === approved.frame && accountCurrent())
+        check(live === approved.frame && accountCurrent() && rolesCurrent())
         return live
     }
     approved.before.indices.forEach { analyze(it, ::fresh) }
@@ -171,5 +183,6 @@ internal suspend fun PageAnalysisJob.executeReviewed(
         actual.indices.forEach { verify(it, ::fresh) }
         check(finishChecks(fresh()))
     }
+    check(rolesCurrent() && accountCurrent())
     return values
 }

@@ -35,8 +35,8 @@ val sharedSdk = providers.gradleProperty("harwCommonAppSdk").orNull?.let(::file)
 if (sharedSdk != null) {
     check(inputs == null) { "Use one Harwness Android SDK, not two overlapping native ABIs" }
     val expected = mapOf(
-        "jni/arm64-v8a/libharw_mobile_ffi.so" to "9fbe0e695d80c8d75a287e764284666e7f473fbd658baf4e21edd1e7a99c800b",
-        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "74687dcba66fa86e852a391b896381fd9bf6002603133f42dbf98f7f202fd005",
+        "jni/arm64-v8a/libharw_mobile_ffi.so" to "e54ab251ddf22e1be03da99507a1228d665994d65a0c78610317b30e53014abe",
+        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "405696d057a665e34237b603a6a5fa67e56262a33f5ca8b5a225b3c459478b24",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
         "source/dev/harw/mobile/AppProviderSettings.kt" to "d64b6f0b42b1b987c63c08b9a3bac9847547e2c31c77fabd5d6bb097d1dc03d2",
         "source/dev/harw/mobile/AtomicFileStatus.kt" to "7acb80567fc28f14a10832bc9ac4c0c942dc9aacb8226148c9b5c3ee38583c1d",
@@ -47,7 +47,7 @@ if (sharedSdk != null) {
     require(!Files.isSymbolicLink(sharedSdk.toPath())) { "Linked SDK root is not allowed" }
     val revisionFile=sharedSdk.resolve("HARW_SOURCE_REVISION")
     require(revisionFile.isFile && !Files.isSymbolicLink(revisionFile.toPath()) &&
-        revisionFile.readText().trim()=="8d18f3bcb29883c14c863a9ee6cb4685dd9cfa14"){"Unexpected common Harwness SDK source revision"}
+        revisionFile.readText().trim()=="9d50ebd7d483ccbb0961ae1572aa42803419b124"){"Unexpected common Harwness SDK source revision"}
     val actual = listOf("source", "uniffi", "jni").flatMap { root ->
         val directory = sharedSdk.resolve(root)
         require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath()))
@@ -81,7 +81,7 @@ if (sharedSdk != null) {
 }
 // This source target only selects an adapter after all export pins above
 // pass. The separate UI gate stays closed during binding verification.
-val analysisSourceRevision = "8d18f3bcb29883c14c863a9ee6cb4685dd9cfa14"
+val analysisSourceRevision = "9d50ebd7d483ccbb0961ae1572aa42803419b124"
 val analysisBindings = sharedSdk != null &&
     sharedSdk.resolve("HARW_SOURCE_REVISION").readText().trim() == analysisSourceRevision
 android {

@@ -15,8 +15,38 @@ import uniffi.harw_mobile_ffi.*
 /** Compiled only with a separately verified common SDK export. The host
  * never serializes findings, builds a prompt or obtains a provider key. */
 internal object HarwPageAnalysis {
-    // Keep disabled until the regenerated bindings and Browser integration are verified.
-    val available = false
+    // Selected only for the digest-pinned SDK that exports the verified fence.
+    val available = true
+
+    suspend fun configuration(context: Context, owner: ChatGptProvider?): PageRoleConfiguration =
+        withContext(Dispatchers.IO) {
+            check(HarwPageProvider.runtimeAvailable())
+            val app = context.applicationContext
+            val status = owner?.status()
+            ProviderStore(app.filesDir.absolutePath, AndroidPlatformKeystore(app)).use { store ->
+                val configured = mutableSetOf<PageAnalysisRole>()
+                val executable = mutableSetOf<PageAnalysisRole>()
+                PageAnalysisRole.entries.forEach { role ->
+                    val assignment = store.appModelAssignment(role.function())
+                    when (val choice = assignment.selection) {
+                        AppModelChoice.Disabled -> Unit
+                        is AppModelChoice.Exact -> {
+                            configured += role
+                            if (!assignment.unavailable && assignment.provider == choice.provider &&
+                                assignment.model == choice.model) executable += role
+                        }
+                        is AppModelChoice.External -> {
+                            configured += role
+                            if (liveAnalysisAccount(listOf(HarwPageChoice(choice.provider, choice.model, choice.account)),
+                                    status?.revision, status)) executable += role
+                        }
+                        // Never silently fall back to another provider.
+                        else -> configured += role
+                    }
+                }
+                PageRoleConfiguration(configured, executable)
+            }
+        }
 
     suspend fun prepare(
         context: Context, frame: RenderIr, target: String, translation: HarwPageChoice,
@@ -43,7 +73,19 @@ internal object HarwPageAnalysis {
                             else AdapterCapability.EXTERNAL_DOCUMENT)
                     }
                     val session = store.registerAppAdapter(AdapterManifest(1u, app.packageName, grants), grants)
-                    NativeAnalysisJob(store, session, target, assignments, owner, status?.revision, current)
+                    try {
+                        val fence = session.captureRoleFence(assignments.keys.toList())
+                        try {
+                            check(fence.isCurrent() && assignments.all { (role, expected) -> store.exact(role) == expected })
+                            NativeAnalysisJob(store, session, fence, target, assignments, owner, status?.revision, current)
+                        } catch (e: Throwable) {
+                            fence.close()
+                            throw e
+                        }
+                    } catch (e: Throwable) {
+                        try { session.revoke() } finally { session.close() }
+                        throw e
+                    }
                 } catch (e: Throwable) {
                     store.close()
                     throw e
@@ -87,6 +129,7 @@ private fun ProviderStore.exact(role: AppFunction): HarwPageChoice {
 private class NativeAnalysisJob(
     private val store: ProviderStore,
     private val session: AppAdapterSession,
+    private val fence: RoleFence,
     private val target: String,
     private val assignments: Map<AppFunction, HarwPageChoice>,
     private val owner: ChatGptProvider?,
@@ -110,14 +153,14 @@ private class NativeAnalysisJob(
     // the last blocking native call, including a call that lost its coroutine.
     private val lifetime = HarwOperationLifetime({
         try { activeLease.getAndSet(null)?.let { it.owner.retireExternal(it) } }
-        finally { session.revoke() }
+        finally { try { fence.cancel() } finally { session.revoke() } }
     }, {
         try {
             try { verifier?.close() } finally { externalDocument?.close() }
         } finally {
             try { document?.close() } finally {
                 try { analysis?.close() } finally {
-                    try { session.close() } finally { store.close() }
+                    try { fence.close() } finally { try { session.close() } finally { store.close() } }
                 }
             }
         }
@@ -126,10 +169,16 @@ private class NativeAnalysisJob(
 
     override fun accountCurrent() = liveAnalysisAccount(assignments.values, revision, owner?.status())
 
+    // Assignment epochs are a workflow-wide snapshot, not a fresh permit.
+    // The FFI check can touch the keystore and disk, so never call it on Main.
+    override suspend fun rolesCurrent(): Boolean = lifetime.onIo {
+        accountCurrent() && fence.isCurrent()
+    }
+
     private suspend fun <T> leased(choice: HarwPageChoice,
         send: suspend (ChatGptProvider, ChatGptProvider.ExternalLease) -> T): T {
         val provider = checkNotNull(owner)
-        check(current() && accountCurrent() && activeLease.get() == null)
+        check(current() && accountCurrent() && rolesCurrent() && activeLease.get() == null)
         val lease = checkNotNull(provider.externalLease(checkNotNull(choice.accountRef), choice.model))
         try {
             check(activeLease.compareAndSet(null, lease) && provider.externalLive(lease) && lease.revision == revision)
@@ -145,13 +194,15 @@ private class NativeAnalysisJob(
     // isolated-world probe runs before transport and again before acceptance.
     private fun admitted(native: () -> Boolean): Boolean {
         if (!runBlocking(Dispatchers.Main.immediate) { current() }) return false
-        return lifetime.whileActive({ false }) { accountCurrent() && native() }
+        return lifetime.whileActive({ false }) { accountCurrent() && fence.isCurrent() && native() && fence.isCurrent() }
     }
 
     private suspend fun <T> onIo(block: () -> T): T = lifetime.onIo {
         try {
-            check(accountCurrent() && assignments.all { (role, expected) -> store.exact(role) == expected })
-            block()
+            check(accountCurrent() && fence.isCurrent() && assignments.all { (role, expected) -> store.exact(role) == expected })
+            val result = block()
+            check(accountCurrent() && fence.isCurrent())
+            result
         } catch (e: MobileException.Internal) {
             throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))
         }
@@ -206,6 +257,7 @@ private class NativeAnalysisJob(
 
     fun prepare(frame: RenderIr, roles: Set<PageAnalysisRole>,
                 ranges: List<AnalysisRange>) {
+        check(accountCurrent() && fence.isCurrent())
         val account = translation.accountRef
         val content = frame.content()
         val (checks, pre) = ranges.partition { it.role == PageAnalysisRole.Verification }
@@ -233,6 +285,7 @@ private class NativeAnalysisJob(
                 } finally { probe.cancel() }
             }
         }
+        check(accountCurrent() && fence.isCurrent())
         review = PageAnalysisReview(frame, target, roles, budget, calls)
     }
 

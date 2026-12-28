@@ -259,7 +259,7 @@ internal class HarwLocalPagePlan private constructor(
         }
         try {
             check(current()==grant && tab.article===bridge && shown===bridge.reviewedDocument())
-            check(pending.accountCurrent() && pending.review.frame===shown && pending.review.document.choice==choice &&
+            check(pending.accountCurrent() && pending.rolesCurrent() && pending.review.frame===shown && pending.review.document.choice==choice &&
                 pending.review.target==grant.route.target.code)
             val original=checkNotNull(permit)
             permit=null
@@ -296,7 +296,9 @@ internal class HarwLocalPagePlan private constructor(
             check(approved===job?.review && (job==null)==(native!=null))
             dispatchReviewedDocument(shown,
                 current={current()==grant && tab.article===bridge},
-                verifySource={transition{bridge.verifyDocument(shown,it)}==WorldState.Review},
+                verifySource={ (job==null || job.rolesCurrent()) &&
+                    transition{bridge.verifyDocument(shown,it)}==WorldState.Review &&
+                    (job==null || job.rolesCurrent()) },
                 execute={fresh,verify->
                     if(job==null) checkNotNull(native).execute(fresh,verify)
                     else job.executeReviewed(checkNotNull(approved),capture={
@@ -304,7 +306,8 @@ internal class HarwLocalPagePlan private constructor(
                         checkNotNull(bridge.reviewedDocument())
                     },approveChecks=::requestChecks)
                 },
-                apply={fresh,values->transition{bridge.applyDocument(fresh,values,it)}==WorldState.Applied},
+                apply={fresh,values-> (job==null || job.rolesCurrent()) && current()==grant &&
+                    tab.article===bridge && transition{bridge.applyDocument(fresh,values,it)}==WorldState.Applied},
                 stage={stage=it}
             )
             restoredOnly=true;stage=DocumentRunStage.Complete
@@ -335,7 +338,21 @@ internal class HarwLocalPagePlan private constructor(
     var attempted by remember {mutableStateOf(false)}
     var autoDispatched by remember {mutableStateOf(false)}
     var selectedRoles by remember(active) {mutableStateOf(emptySet<PageAnalysisRole>())}
-    val manualRoles=!automatic && HarwPageAnalysis.available
+    val manualRoles=HarwPageAnalysis.available
+    var roleConfiguration by remember(active) { mutableStateOf<PageRoleConfiguration?>(null) }
+    var roleConfigurationFailed by remember(active) { mutableStateOf(false) }
+    val rolesReady=!manualRoles || roleConfiguration!=null
+    val executableSelection=roleConfiguration?.canPrepare(selectedRoles) ?: selectedRoles.isEmpty()
+    LaunchedEffect(active,manualRoles) {
+        if(active!=null && manualRoles) {
+            try {
+                val configuration=HarwPageAnalysis.configuration(tab.view.context.applicationContext,externalOwner)
+                selectedRoles=configuration.configured
+                roleConfiguration=configuration
+            } catch(e:CancellationException) {throw e}
+            catch(_:Exception) {roleConfigurationFailed=true}
+        }
+    }
     val aggregate=active?.analysisReview
     val candidate=active?.candidate
     var enableAuto by remember {mutableStateOf(enableAutoInitially)}
@@ -370,16 +387,25 @@ internal class HarwLocalPagePlan private constructor(
             } finally {task=null}
         }
     }
-    LaunchedEffect(automatic,active,shown,task) {
-        if(automatic&&aggregate==null&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0) {
+    LaunchedEffect(automatic,active,shown,task,roleConfiguration,roleConfigurationFailed) {
+        if(automatic&&aggregate==null&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0 &&
+            (rolesReady||roleConfigurationFailed)) {
             autoDispatched=true
             val reviewed=active.review
-            if(reviewed!=null&&active.current()==active.grant&&siteAuto?.reserve(tab.origin,target,tab.slot,reviewed)==true) {
+            val automaticRolesClear=if(!manualRoles) true else try {
+                roleConfiguration?.permitsExistingAutoRule()==true &&
+                    HarwPageAnalysis.configuration(tab.view.context.applicationContext,externalOwner).permitsExistingAutoRule()
+            } catch(e:CancellationException) {throw e}
+            catch(_:Exception) {false}
+            if(automaticRolesClear&&
+                reviewed!=null&&active.current()==active.grant&&siteAuto?.reserve(tab.origin,target,tab.slot,reviewed)==true) {
                 dispatch(active,shown)
             } else {
                 siteAuto?.pauseForReview(tab.origin)
                 enableAuto=siteAuto?.prefers(tab.origin,target)==true
-                status="Automatik pausiert. Prüfe Anbieter und Seitenbudget vor dem manuellen Übersetzen."
+                status=if(!automaticRolesClear)
+                    "Automatik pausiert: Zusatzrollen müssen für diese Seite geprüft und freigegeben werden."
+                else "Automatik pausiert. Prüfe Anbieter und Seitenbudget vor dem manuellen Übersetzen."
             }
         }
     }
@@ -428,11 +454,20 @@ internal class HarwLocalPagePlan private constructor(
             if(shown!=null && task==null) {
                 Text("Geeignete öffentliche Texte der geladenen Seite, auch außerhalb des Bildschirms.")
                 if(manualRoles && aggregate==null) {
-                    Text("Zusatzrollen nur für diese Seite",style=MaterialTheme.typography.titleSmall)
+                    Text("Zusatzrollen für diese Seite",style=MaterialTheme.typography.titleSmall)
+                    if(roleConfigurationFailed) Text("Rollenauswahl konnte nicht geladen werden. Öffne die Seite erneut oder prüfe die Anbieter.")
+                    else if(roleConfiguration==null) Text("Modellzuordnungen werden lokal geprüft …")
+                    val configuration=roleConfiguration
                     PageAnalysisRole.entries.forEach {role->
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                            Text(role.title,Modifier.weight(1f))
-                            Switch(checked=role in selectedRoles,onCheckedChange={checked->
+                            Column(Modifier.weight(1f)) {
+                                Text(role.title)
+                                if(configuration!=null && role !in configuration.executable)
+                                    Text(if(role in configuration.configured)"Modell derzeit nicht verfügbar" else "Nicht eingerichtet",
+                                        style=MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(checked=role in selectedRoles,enabled=configuration!=null &&
+                                (role in configuration.executable || role in selectedRoles),onCheckedChange={checked->
                                 selectedRoles=if(checked)selectedRoles+role else selectedRoles-role
                                 if(checked)enableAuto=false
                             })
@@ -481,7 +516,7 @@ internal class HarwLocalPagePlan private constructor(
                 }
             }
             if(task==null && shown!=null && active!=null) {
-                if(siteAuto!=null && selectedRoles.isEmpty() && aggregate==null) {
+                if(siteAuto!=null && rolesReady && selectedRoles.isEmpty() && aggregate==null && (!manualRoles||roleConfiguration?.permitsExistingAutoRule()==true)) {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Diese Website immer übersetzen",style=MaterialTheme.typography.titleSmall)
@@ -494,7 +529,7 @@ internal class HarwLocalPagePlan private constructor(
                     }
                 }
                 Button(onClick={
-                    if(task==null && run===active) {
+                    if(task==null && run===active && rolesReady && executableSelection) {
                         if(aggregate!=null) dispatch(active,shown,aggregate)
                         else if(selectedRoles.isNotEmpty()) {
                             if(manualRoles) {
@@ -510,11 +545,11 @@ internal class HarwLocalPagePlan private constructor(
                                 }
                             }
                         } else {
-                            if(enableAuto||siteAuto?.prefers(tab.origin,target)==true)active.review?.let {siteAuto?.enable(tab.origin,target,it)}
+                            if((!manualRoles||roleConfiguration?.permitsExistingAutoRule()==true)&&(enableAuto||siteAuto?.prefers(tab.origin,target)==true))active.review?.let {siteAuto?.enable(tab.origin,target,it)}
                             dispatch(active,shown)
                         }
                     }
-                },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {
+                },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0 && rolesReady && executableSelection) {
                     Text(when {
                         aggregate!=null->"Anfragen für diese Seite freigeben"
                         selectedRoles.isNotEmpty()->"Anfragen und Limits prüfen"
