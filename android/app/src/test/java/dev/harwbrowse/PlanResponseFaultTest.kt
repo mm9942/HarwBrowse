@@ -87,4 +87,26 @@ class PlanResponseFaultTest {
         assertEquals("json_schema",astra.getJSONObject("text").getJSONObject("format").getString("type"))
     }
 
+    @Test fun auxiliaryPlanRolesUseExactTypedSchemaAndSupportedEffort() {
+        for(role in PlanAnalysisRole.entries){
+            val req=externalPlanRequest("gpt-6.1-terra","literal","Native reviewed instruction",null,role)
+            assertFalse(req.has("max_output_tokens"))
+            assertEquals("none",req.getJSONObject("reasoning").getString("effort"))
+            val schema=req.getJSONObject("text").getJSONObject("format").getJSONObject("schema")
+            val key=when(role){
+                PlanAnalysisRole.Terminology->"terms"
+                PlanAnalysisRole.Continuity->"relations"
+                PlanAnalysisRole.Verification->"checks"
+            }
+            assertEquals(key,schema.getJSONArray("required").getString(0))
+            assertFalse(schema.getBoolean("additionalProperties"))
+            val astra=externalPlanRequest("gpt-6.3-astra","literal","Native reviewed instruction",null,role)
+            assertEquals("low",astra.getJSONObject("reasoning").getString("effort"))
+            assertEquals("gpt-6.3-astra",astra.getString("model"))
+        }
+        val unknown=externalPlanRequest("fixture-model","literal","Native reviewed instruction",null,PlanAnalysisRole.Terminology)
+        assertFalse(unknown.has("reasoning"));assertFalse(unknown.has("text"))
+        assertTrue(runCatching{externalPlanRequest("gpt-6.1-terra","literal","Native reviewed instruction",2,PlanAnalysisRole.Verification)}.isFailure)
+    }
+
 }

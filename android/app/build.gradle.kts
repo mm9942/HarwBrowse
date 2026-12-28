@@ -35,19 +35,19 @@ val sharedSdk = providers.gradleProperty("harwCommonAppSdk").orNull?.let(::file)
 if (sharedSdk != null) {
     check(inputs == null) { "Use one Harwness Android SDK, not two overlapping native ABIs" }
     val expected = mapOf(
-        "jni/arm64-v8a/libharw_mobile_ffi.so" to "7a141fd2ced76df34a243ca479b6aa21f1a4d4b2b93c7caab08af1014b88603e",
-        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "5ed6485e23db0aa304ac41a21f4cf17238c8db89f86fe22c377196b32a440170",
+        "jni/arm64-v8a/libharw_mobile_ffi.so" to "9fbe0e695d80c8d75a287e764284666e7f473fbd658baf4e21edd1e7a99c800b",
+        "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "74687dcba66fa86e852a391b896381fd9bf6002603133f42dbf98f7f202fd005",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
         "source/dev/harw/mobile/AppProviderSettings.kt" to "d64b6f0b42b1b987c63c08b9a3bac9847547e2c31c77fabd5d6bb097d1dc03d2",
         "source/dev/harw/mobile/AtomicFileStatus.kt" to "7acb80567fc28f14a10832bc9ac4c0c942dc9aacb8226148c9b5c3ee38583c1d",
         "source/dev/harw/mobile/ProviderKeystore.kt" to "17b712d82cf70ee26ac32afb88c9db30a87d893f22a79627f866263d84b5ba27",
         "source/dev/harw/mobile/WrappedKeyDomain.kt" to "6542391c5aac9365363393baba5606c326154851c165ce3619041551249b7420",
-        "source/dev/harw/mobile/HarwLocalTranslation.kt" to "d978f0657ea7f02f2d0bbdf425808ff6baaf18ac4df47863f835f80f57203310",
+        "source/dev/harw/mobile/HarwLocalTranslation.kt" to "42952111822082a61125b9a179997abeeb6386d9c7c765e990d3a89d5b749225",
     )
     require(!Files.isSymbolicLink(sharedSdk.toPath())) { "Linked SDK root is not allowed" }
     val revisionFile=sharedSdk.resolve("HARW_SOURCE_REVISION")
     require(revisionFile.isFile && !Files.isSymbolicLink(revisionFile.toPath()) &&
-        revisionFile.readText().trim()=="1d5c6d28ad194082d03ce23bff94b4afabae3493"){"Unexpected common Harwness SDK source revision"}
+        revisionFile.readText().trim()=="8d18f3bcb29883c14c863a9ee6cb4685dd9cfa14"){"Unexpected common Harwness SDK source revision"}
     val actual = listOf("source", "uniffi", "jni").flatMap { root ->
         val directory = sharedSdk.resolve(root)
         require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath()))
@@ -79,7 +79,15 @@ if (sharedSdk != null) {
         }
     }
 }
+// This source target only selects an adapter after all export pins above
+// pass. The separate UI gate stays closed during binding verification.
+val analysisSourceRevision = "8d18f3bcb29883c14c863a9ee6cb4685dd9cfa14"
+val analysisBindings = sharedSdk != null &&
+    sharedSdk.resolve("HARW_SOURCE_REVISION").readText().trim() == analysisSourceRevision
 android {
+    sourceSets.getByName("main").java.srcDir(
+        if (analysisBindings) "src/withPageAnalysisSdk/java" else "src/noPageAnalysisSdk/java"
+    )
     if (sharedSdk != null) {
         defaultConfig.ndk.abiFilters.add("arm64-v8a")
         sourceSets.getByName("main").java.srcDirs(sharedSdk.resolve("source"), sharedSdk.resolve("uniffi"), "src/withSharedProviderSdk/java")

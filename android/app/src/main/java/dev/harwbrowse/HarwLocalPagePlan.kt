@@ -125,6 +125,11 @@ internal class HarwLocalPagePlan private constructor(
     private var dispatchFault:TranslationDispatchFault?=null
     private var dispatchDescription:String?=null
     private var permit:HarwDocumentPermit?=null
+    private var analysis by mutableStateOf<PageAnalysisJob?>(null)
+    val analysisReview:PageAnalysisReview? get()=analysis?.review
+    var candidate by mutableStateOf<CandidateReview?>(null)
+        private set
+    private var decision:CompletableDeferred<Boolean>?=null
     var preview by mutableStateOf<RenderIr?>(null)
         private set
     val review:HarwDocumentReview? get()=permit?.review
@@ -181,6 +186,7 @@ internal class HarwLocalPagePlan private constructor(
     override fun current():WorldGrant? {
         if(!loadedDocumentLeaseCurrent(closed,tab.slot===grant.surface,tab.currentArticle(grant.url),
                 tab.sheet,SystemClock.elapsedRealtime(),until,restoredOnly)) return null
+        if(!restoredOnly && analysis?.accountCurrent()==false)return null
         if(!restoredOnly && choice.accountRef!=null) {
             val status=externalOwner?.status() ?:return null
             if(!status.canTranslate||status.revision!=externalRevision||status.accountRef!=choice.accountRef||
@@ -199,6 +205,12 @@ internal class HarwLocalPagePlan private constructor(
     private fun releasePermit(cancel:Boolean) {
         val native=permit
         permit=null
+        val job=analysis
+        analysis=null
+        decision?.cancel()
+        decision=null
+        candidate=null
+        job?.close()
         preview=null
         if(native!=null) {
             try { if(cancel) native.cancel() } finally { native.close() }
@@ -233,17 +245,65 @@ internal class HarwLocalPagePlan private constructor(
             permit=pending;preview=shown;stage=DocumentRunStage.Review
         } catch(e:Throwable){pending.close();throw e}
     }
+    /** Replace the ordinary unsent permit only after a successful local quote.
+     * This route has no site-rule entry point. Each external row leases separately. */
+    suspend fun prepareAnalysis(shown:RenderIr,roles:Set<PageAnalysisRole>) {
+        check(HarwPageAnalysis.available && roles.isNotEmpty())
+        check(!submitted && analysis==null && permit!=null && shown===preview && current()==grant)
+        val bridge=checkNotNull(tab.article)
+        stage=DocumentRunStage.Prepare
+        check(transition {bridge.verifyDocument(shown,it)}==WorldState.Review)
+        check(current()==grant && tab.article===bridge && shown===bridge.reviewedDocument())
+        val pending=HarwPageAnalysis.prepare(tab.view.context.applicationContext,shown,grant.route.target.code,choice,roles,externalOwner) {
+            current()==grant && tab.article===bridge && bridge.reviewedDocument()===shown
+        }
+        try {
+            check(current()==grant && tab.article===bridge && shown===bridge.reviewedDocument())
+            check(pending.accountCurrent() && pending.review.frame===shown && pending.review.document.choice==choice &&
+                pending.review.target==grant.route.target.code)
+            val original=checkNotNull(permit)
+            permit=null
+            try {original.cancel()} finally {original.close()}
+            analysis=pending
+            stage=DocumentRunStage.Review
+        } catch(e:Throwable) {pending.close();throw e}
+    }
+
+    private suspend fun requestChecks(shown:CandidateReview):Boolean {
+        check(current()==grant && submitted && decision==null)
+        val answer=CompletableDeferred<Boolean>()
+        decision=answer
+        candidate=shown
+        return try {answer.await()} finally {
+            decision=null
+            candidate=null
+        }
+    }
+
+    fun approveChecks(shown:CandidateReview) {
+        if(candidate===shown && current()==grant) decision?.complete(true)
+    }
+
     /** Single reviewed document job. Harwness owns the budget partition and
      * validates every model response before the renderer receives one patch. */
-    suspend fun confirm(shown:RenderIr):Boolean {
+    suspend fun confirm(shown:RenderIr,approved:PageAnalysisReview?=null):Boolean {
         check(!submitted && shown===preview && current()==grant)
         submitted=true
-        val bridge=checkNotNull(tab.article);val native=checkNotNull(permit)
+        val bridge=checkNotNull(tab.article)
+        val native=permit
+        val job=analysis
         try {
+            check(approved===job?.review && (job==null)==(native!=null))
             dispatchReviewedDocument(shown,
                 current={current()==grant && tab.article===bridge},
                 verifySource={transition{bridge.verifyDocument(shown,it)}==WorldState.Review},
-                execute={fresh,verify->native.execute(fresh,verify)},
+                execute={fresh,verify->
+                    if(job==null) checkNotNull(native).execute(fresh,verify)
+                    else job.executeReviewed(checkNotNull(approved),capture={
+                        check(verify())
+                        checkNotNull(bridge.reviewedDocument())
+                    },approveChecks=::requestChecks)
+                },
                 apply={fresh,values->transition{bridge.applyDocument(fresh,values,it)}==WorldState.Applied},
                 stage={stage=it}
             )
@@ -274,6 +334,10 @@ internal class HarwLocalPagePlan private constructor(
     val shown=active?.preview
     var attempted by remember {mutableStateOf(false)}
     var autoDispatched by remember {mutableStateOf(false)}
+    var selectedRoles by remember(active) {mutableStateOf(emptySet<PageAnalysisRole>())}
+    val manualRoles=!automatic && HarwPageAnalysis.available
+    val aggregate=active?.analysisReview
+    val candidate=active?.candidate
     var enableAuto by remember {mutableStateOf(enableAutoInitially)}
     var showDetails by remember {mutableStateOf(false)}
     var progress by remember(active){mutableStateOf<DocumentRunProgress?>(null)}
@@ -283,12 +347,13 @@ internal class HarwLocalPagePlan private constructor(
             delay(250)
         }
     }
-    fun dispatch(owner:HarwLocalPagePlan,frame:RenderIr) {
+    fun dispatch(owner:HarwLocalPagePlan,frame:RenderIr,approved:PageAnalysisReview?=null) {
+        if(approved!==owner.analysisReview || (approved!=null && !manualRoles))return
         if(task!=null||run!==owner||owner.preview!==frame)return
         task=scope.launch {
             try {
                 status="Übersetzung läuft …"
-                val complete=owner.confirm(frame)
+                val complete=owner.confirm(frame,approved)
                 if(!complete) android.widget.Toast.makeText(tab.view.context,
                     "Seite teilweise übersetzt · Inventarlimit erreicht",android.widget.Toast.LENGTH_LONG).show()
                 run=null;dismiss()
@@ -300,12 +365,13 @@ internal class HarwLocalPagePlan private constructor(
                 if((e as? TranslationDispatchException)?.fault in setOf(TranslationDispatchFault.PlanUsageLimit,TranslationDispatchFault.PlanUnavailable,
                     TranslationDispatchFault.PlanAuth,TranslationDispatchFault.PlanPolicy,TranslationDispatchFault.PlanNotEligible))siteAuto?.pauseProvider(choice)
                 tab.cancelPlan(owner);run=null
-                status="Übersetzung konnte nicht bestätigt werden."
+                status=if(approved==null)"Übersetzung konnte nicht bestätigt werden."
+                    else "Übersetzung oder Überprüfung nicht bestätigt. Bereits gesendete Anfragen können Kosten verursachen."
             } finally {task=null}
         }
     }
     LaunchedEffect(automatic,active,shown,task) {
-        if(automatic&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0) {
+        if(automatic&&aggregate==null&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0) {
             autoDispatched=true
             val reviewed=active.review
             if(reviewed!=null&&active.current()==active.grant&&siteAuto?.reserve(tab.origin,target,tab.slot,reviewed)==true) {
@@ -361,7 +427,20 @@ internal class HarwLocalPagePlan private constructor(
             }
             if(shown!=null && task==null) {
                 Text("Geeignete öffentliche Texte der geladenen Seite, auch außerhalb des Bildschirms.")
-                active?.review?.let {r->
+                if(manualRoles && aggregate==null) {
+                    Text("Zusatzrollen nur für diese Seite",style=MaterialTheme.typography.titleSmall)
+                    PageAnalysisRole.entries.forEach {role->
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Text(role.title,Modifier.weight(1f))
+                            Switch(checked=role in selectedRoles,onCheckedChange={checked->
+                                selectedRoles=if(checked)selectedRoles+role else selectedRoles-role
+                                if(checked)enableAuto=false
+                            })
+                        }
+                    }
+                }
+                if(aggregate!=null) PageAnalysisReviewPanel(aggregate)
+                else if(selectedRoles.isEmpty()) active?.review?.let {r->
                     Text("${r.count} Textbausteine · ${r.requests} Modellanfrage"+if(r.requests==1)"" else "n",style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
                     if(r.requests>1)Text(if(r.parallelism>1)"Bis zu ${r.parallelism} gleichzeitig · positionsgebunden"
                         else "Nacheinander · Kontolimit oder Anbietergrenze",style=MaterialTheme.typography.bodySmall)
@@ -372,10 +451,17 @@ internal class HarwLocalPagePlan private constructor(
                 if(active?.incomplete==true)Text("Die geladene Seite überschreitet das begrenzte Inventar.",style=MaterialTheme.typography.bodySmall)
                 if(ArticleApproval.requiresForegroundReview(tab.address))
                     Text("Nur übersetzen, wenn du dazu berechtigt bist.",style=MaterialTheme.typography.bodySmall)
-                TextButton({showDetails=!showDetails}) {Text(if(showDetails) "Vorschau ausblenden" else "Textvorschau")}
-                if(showDetails) shown.slots.take(12).forEachIndexed {i,row -> Text("${i+1}. ${row.text}",Modifier.padding(vertical=4.dp))}
+                if(aggregate==null) {
+                    TextButton({showDetails=!showDetails}) {Text(if(showDetails) "Vorschau ausblenden" else "Textvorschau")}
+                    if(showDetails) shown.slots.take(12).forEachIndexed {i,row -> Text("${i+1}. ${row.text}",Modifier.padding(vertical=4.dp))}
+                }
             }
-            if(status.isNotBlank()) Text(status)
+            if(candidate!=null && aggregate!=null && active!=null) {
+                PageAnalysisReviewPanel(aggregate,candidate)
+                Button(onClick={active.approveChecks(candidate)},modifier=Modifier.fillMaxWidth()) {
+                    Text("Überprüfung freigeben und bei Erfolg anwenden")
+                }
+            } else if(status.isNotBlank()) Text(status)
             if(task!=null) progress?.let {current->
                 val validated=current.tasks.count{it.phase==DocumentTaskPhase.Validated}
                 val running=current.tasks.count{it.phase==DocumentTaskPhase.Running}
@@ -395,7 +481,7 @@ internal class HarwLocalPagePlan private constructor(
                 }
             }
             if(task==null && shown!=null && active!=null) {
-                if(siteAuto!=null) {
+                if(siteAuto!=null && selectedRoles.isEmpty() && aggregate==null) {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Diese Website immer übersetzen",style=MaterialTheme.typography.titleSmall)
@@ -408,9 +494,33 @@ internal class HarwLocalPagePlan private constructor(
                     }
                 }
                 Button(onClick={
-                    if(enableAuto||siteAuto?.prefers(tab.origin,target)==true)active.review?.let {siteAuto?.enable(tab.origin,target,it)}
-                    dispatch(active,shown)
-                },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {Text("Ganze Seite übersetzen")}
+                    if(task==null && run===active) {
+                        if(aggregate!=null) dispatch(active,shown,aggregate)
+                        else if(selectedRoles.isNotEmpty()) {
+                            if(manualRoles) {
+                                val roles=selectedRoles
+                                status="Anbieter und Gesamtbudget werden lokal geprüft …"
+                                task=scope.launch {
+                                    try {active.prepareAnalysis(shown,roles);status=""}
+                                    catch(e:CancellationException) {throw e}
+                                    catch(_:Exception) {
+                                        tab.cancelPlan(active);run=null
+                                        status="Rollen nicht vorbereitet. Prüfe Modelle, Konto, API-Schlüssel und Textumfang. Keine Anfrage gesendet."
+                                    } finally {task=null}
+                                }
+                            }
+                        } else {
+                            if(enableAuto||siteAuto?.prefers(tab.origin,target)==true)active.review?.let {siteAuto?.enable(tab.origin,target,it)}
+                            dispatch(active,shown)
+                        }
+                    }
+                },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {
+                    Text(when {
+                        aggregate!=null->"Anfragen für diese Seite freigeben"
+                        selectedRoles.isNotEmpty()->"Anfragen und Limits prüfen"
+                        else->"Ganze Seite übersetzen"
+                    })
+                }
             }
             TextButton(::close) {Text(if(task==null)"Schließen" else "Anhalten")}
         }

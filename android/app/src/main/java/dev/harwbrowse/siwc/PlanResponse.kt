@@ -45,22 +45,52 @@ internal fun planHttpFault(status:Int,body:String?):TranslationDispatchFault {
  * non-reasoning literal translation. Terra supports none/low; Astra requires at
  * least low. Keep unknown model capabilities untouched. SIWC does not
  * accept max_output_tokens: the native reviewed acceptance budget stays local. */
-internal fun externalPlanRequest(model:String,input:String,instruction:String,documentCount:Int?):JSONObject {
+internal enum class PlanAnalysisRole { Terminology, Continuity, Verification }
+
+private fun schemaObject(vararg fields:Pair<String,JSONObject>):JSONObject {
+    val properties=JSONObject()
+    val required=JSONArray()
+    fields.forEach{(key,value)->properties.put(key,value);required.put(key)}
+    return JSONObject().put("type","object").put("additionalProperties",false)
+        .put("required",required).put("properties",properties)
+}
+private fun schemaArray(items:JSONObject)=JSONObject().put("type","array").put("items",items)
+private fun schemaString()=JSONObject().put("type","string")
+private fun schemaEnum(vararg values:String)=schemaString().put("enum",JSONArray(values.toList()))
+private fun evidenceSchema()=schemaObject("slot" to JSONObject().put("type","integer"),"quote" to schemaString())
+
+/** Role schemas mirror the native closed contract; slot counts, exact source
+ * quotes, UTF-8 witnesses, enum membership, output and admission are checked
+ * independently by Harwness. No arbitrary caller-provided schema. */
+private fun analysisSchema(role:PlanAnalysisRole):Pair<String,JSONObject> = when(role){
+    PlanAnalysisRole.Terminology->"harw_terms" to schemaObject("terms" to schemaArray(
+        schemaObject("source" to evidenceSchema(),"rendering" to schemaString())))
+    PlanAnalysisRole.Continuity->"harw_relations" to schemaObject("relations" to schemaArray(
+        schemaObject("subject" to evidenceSchema(),"other" to evidenceSchema(),"kind" to
+            schemaEnum("parent_of","adoptive_parent_of","biological_sibling","adoptive_sibling","spouse","address","uncertain"))))
+    PlanAnalysisRole.Verification->"harw_checks" to schemaObject("checks" to schemaArray(
+        schemaEnum("ok","meaning","omission","terminology","continuity","formatting")))
+}
+
+internal fun externalPlanRequest(model:String,input:String,instruction:String,documentCount:Int?,
+                                 analysisRole:PlanAnalysisRole?=null):JSONObject {
     require(documentCount==null||documentCount in 1..8192)
+    require(documentCount==null||analysisRole==null)
     val request=JSONObject().put("model",model).put("stream",true).put("store",false)
         .put("instructions",instruction)
         .put("input",JSONArray().put(JSONObject().put("role","user").put("content",input)))
+    val literalJob=documentCount!=null||analysisRole!=null
+    val known=model in setOf("gpt-6-luna","gpt-6.1-terra","gpt-6.3-astra")
     val effort=when {
-        documentCount!=null && model in setOf("gpt-6-luna","gpt-6.1-terra")->"none"
-        model=="gpt-6.1-terra" || (documentCount!=null&&model=="gpt-6.3-astra")->"low"
+        literalJob && model in setOf("gpt-6-luna","gpt-6.1-terra")->"none"
+        model=="gpt-6.1-terra" || (literalJob&&model=="gpt-6.3-astra")->"low"
         else->null
     }
     effort?.let{request.put("reasoning",JSONObject().put("effort",it))}
-    if(documentCount!=null&&model in setOf("gpt-6-luna","gpt-6.1-terra","gpt-6.3-astra")){
-        val schema=JSONObject().put("type","object").put("additionalProperties",false)
-            .put("required",JSONArray().put("values"))
-            .put("properties",JSONObject().put("values",JSONObject().put("type","array").put("items",JSONObject().put("type","string"))))
-        request.put("text",JSONObject().put("format",JSONObject().put("type","json_schema").put("name","harw_document_translation").put("strict",true).put("schema",schema)))
+    if(known&&literalJob){
+        val (name,schema)=if(analysisRole!=null)analysisSchema(analysisRole)
+            else "harw_document_translation" to schemaObject("values" to schemaArray(schemaString()))
+        request.put("text",JSONObject().put("format",JSONObject().put("type","json_schema").put("name",name).put("strict",true).put("schema",schema)))
     }
     return request
 }

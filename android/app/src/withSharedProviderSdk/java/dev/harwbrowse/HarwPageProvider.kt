@@ -46,7 +46,7 @@ internal object HarwPageProvider {
         Semantic.Prose->LocalPageRole.PROSE
         Semantic.Footnote->LocalPageRole.FOOTNOTE
     }
-    private fun frame(ir:RenderIr)=LocalPageFrame(ir.surface,ir.navigation,ir.epoch.toULong(),ir.revision.toULong(),
+    internal fun frame(ir:RenderIr)=LocalPageFrame(ir.surface,ir.navigation,ir.epoch.toULong(),ir.revision.toULong(),
         ir.slots.map {LocalPageLiteral(it.id.toULong(),it.group.toULong(),role(it.semantic),it.text)})
 
     suspend fun prepare(context:Context,source:String,target:String,ir:RenderIr):HarwPagePermit? {
