@@ -160,11 +160,22 @@ internal fun BrowserProviderSettings(account:TranslationAccount) {
     val external=if(ref!=null && state.eligible(SystemClock.elapsedRealtime()) && models.isNotEmpty())
         listOf(dev.harw.mobile.AppExternalProvider("chatgpt-plan",ref,"ChatGPT",models,
             setOf(dev.harw.mobile.AppProviderRole.TRANSLATION,dev.harw.mobile.AppProviderRole.CHAT))) else emptyList()
-    dev.harw.mobile.HarwAppProviderSettings(externalProviders=external) {
+    var runtime by remember {mutableStateOf<Boolean?>(null)}
+    LaunchedEffect(Unit){runtime=dev.harwbrowse.HarwPageProvider.runtimeAvailable()}
+    @Composable fun accountContent() {
         Card(Modifier.fillMaxWidth(),shape=androidx.compose.foundation.shape.RoundedCornerShape(22.dp)) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 TranslationAccountSettings(account,commonCatalogue=true)
             }
+        }
+    }
+    when(runtime) {
+        true -> dev.harw.mobile.HarwAppProviderSettings(externalProviders=external) {accountContent()}
+        null -> Text("Harwness-Schnittstelle wird geprüft …")
+        false -> {
+            Text("Harwness-Schnittstelle auf diesem Gerät nicht verfügbar. Kein Modellversand möglich.",
+                style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            accountContent()
         }
     }
 }

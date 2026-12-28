@@ -5,6 +5,7 @@ import dev.harwbrowse.translation.RenderIr
 
 /** No SDK means no capability. Never simulate a provider or dispatch. */
 internal object HarwPageProvider {
+    suspend fun runtimeAvailable():Boolean=false
     suspend fun selectedChat(context:Context):HarwPageChoice? = null
     suspend fun prepareChat(context:Context,prompt:String,choice:HarwPageChoice,owner:ChatGptProvider?):HarwChatPermit? = null
     suspend fun selected(context:Context):HarwPageChoice? = null

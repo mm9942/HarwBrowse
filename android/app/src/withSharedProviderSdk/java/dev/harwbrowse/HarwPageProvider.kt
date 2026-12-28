@@ -17,7 +17,19 @@ import uniffi.harw_mobile_ffi.LocalPageRole
 /** Live WebView projection adapter. Harwness owns the shared Rust IR compiler,
  * provider admission and model dispatch. Renderer IDs remain local. */
 internal object HarwPageProvider {
+    // A missing ABI or JNA loader is a capability failure, not a model being
+    // configured. Probe once off the UI thread, without credentials or network.
+    private val nativeReady by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        try {
+            val pointerSize=com.sun.jna.Native.POINTER_SIZE
+            System.loadLibrary("harw_mobile_ffi")
+            pointerSize==4||pointerSize==8
+        } catch (_:LinkageError) {false}
+          catch (_:SecurityException) {false}
+    }
+    suspend fun runtimeAvailable():Boolean=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){nativeReady}
     suspend fun selected(context:Context):HarwPageChoice? {
+        if(!runtimeAvailable())return null
         val external=HarwExternalDocumentTranslation.selected(context,AppProviderRole.TRANSLATION)
         return if(external!=null)HarwPageChoice(external.provider,external.model,external.accountRef)
         else HarwLocalTranslation.selected(context)?.let { HarwPageChoice(it.provider,it.model) }
@@ -37,6 +49,7 @@ internal object HarwPageProvider {
         ir.slots.map {LocalPageLiteral(it.id.toULong(),it.group.toULong(),role(it.semantic),it.text)})
 
     suspend fun prepare(context:Context,source:String,target:String,ir:RenderIr):HarwPagePermit? {
+        if(!runtimeAvailable())return null
         val native=HarwLocalPageTranslation.prepare(context,source,target,frame(ir))
         return try {
             check(native.review.sourceLocale==source && native.review.targetLocale==target)
@@ -67,6 +80,7 @@ internal object HarwPageProvider {
 
     suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr,
                                 choice:HarwPageChoice,owner:ChatGptProvider?):HarwDocumentPermit? {
+        if(!runtimeAvailable())return null
         if(choice.accountRef!=null)return prepareExternalDocument(context,source,target,ir,choice,owner)
         val native=HarwLocalDocumentTranslation.prepare(context,source,target,frame(ir))
         return try {
@@ -130,11 +144,13 @@ internal object HarwPageProvider {
     }
 
     suspend fun selectedChat(context:Context):HarwPageChoice? {
+        if(!runtimeAvailable())return null
         val external=HarwExternalDocumentTranslation.selected(context,AppProviderRole.CHAT)
         return if(external!=null)HarwPageChoice(external.provider,external.model,external.accountRef)
         else HarwLocalChat.selected(context)?.let{HarwPageChoice(it.provider,it.model)}
     }
     suspend fun prepareChat(context:Context,prompt:String,choice:HarwPageChoice,owner:ChatGptProvider?):HarwChatPermit? {
+        if(!runtimeAvailable())return null
         if(choice.accountRef!=null)return prepareExternalChat(context,prompt,choice,owner)
         val native=HarwLocalChat.prepare(context,prompt)
         return try {

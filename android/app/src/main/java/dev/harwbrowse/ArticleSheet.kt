@@ -74,9 +74,11 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     var requested by remember {mutableStateOf<TranslationChoice?>(null)}
     var localChoice by remember {mutableStateOf<HarwPageChoice?>(null)}
     var localLoading by remember {mutableStateOf(true)}
+    var localRuntimeReady by remember {mutableStateOf(false)}
     var requestedLocal by remember {mutableStateOf<HarwPageChoice?>(null)}
     LaunchedEffect(tab,slot) {
-        localChoice=try {HarwPageProvider.selected(tab.view.context.applicationContext)}
+        localRuntimeReady=HarwPageProvider.runtimeAvailable()
+        localChoice=try {if(localRuntimeReady)HarwPageProvider.selected(tab.view.context.applicationContext) else null}
             catch(e:CancellationException) {throw e} catch(_:Exception) {null}
         localLoading=false
     }
@@ -206,6 +208,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         !(if(localMode || planChoice!=null) ArticleApproval.foregroundEligibleUrl(url,origin)
             else ArticleApproval.eligibleUrl(url,origin)) -> ArticleApproval.unavailableReason(url,origin)
         localMode && localLoading -> "Modell wird geprüft …"
+        localMode && !localRuntimeReady -> "Harwness-Schnittstelle auf diesem Gerät nicht verfügbar. Kein Modellversand möglich."
         localMode && localChoice==null -> "Wähle unter Modelle → Übersetzung einen verfügbaren Anbieter und ein Modell."
         localMode && localChoice?.let{!available(it)}==true -> "Das zugeordnete ChatGPT-Konto oder Modell ist nicht mehr verfügbar. Verbindung und Modelle prüfen."
         !localMode && !direct && planChoice==null -> "Keine Freigabe für den Seitenversand über diesen Anbieter."

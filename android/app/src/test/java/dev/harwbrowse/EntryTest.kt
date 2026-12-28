@@ -15,49 +15,54 @@ class EntryTest {
 
     private fun icon(s:String) {
         ui.onNodeWithContentDescription(s).performClick()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
     }
     private fun click(s:String) {
         ui.onNodeWithText(s).performScrollTo().performClick()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
     }
     private fun settings() {
-        icon("Menü"); icon("Erweitertes Menü")
-        // Home also offers Settings. Exercise the action in the open menu.
-        ui.onNode(hasText("Einstellungen") and hasAnySibling(hasText("Tab schließen")))
-            .performScrollTo().performClick()
-        ui.mainClock.advanceTimeBy(600)
+        // Current address dock has one direct settings action; no nested menu.
+        icon("Einstellungen")
+    }
+    private fun newTab() {
+        icon("Menü")
+        ui.onNode(hasText("Neuer Tab") and hasClickAction()).performScrollTo().performClick()
+        ui.waitForIdle()
+    }
+    private fun openChatFromMenu() {
+        icon("Menü")
+        click("Chat")
     }
     @Test fun conversationsStaySeparate() {
-        ui.mainClock.autoAdvance=false
-        icon("Menü"); icon("Chat")
+        openChatFromMenu()
         ui.onNode(hasSetTextAction()).performTextInput("Mein Entwurf")
         icon("Gespräche"); click("Neues Gespräch")
         ui.onNodeWithText("Mein Entwurf").assertDoesNotExist()
-        icon("Gespräche"); click("Gespräch 1")
+        icon("Gespräche")
+        ui.onNodeWithText("Gespräch 1 ·",substring=true).performScrollTo().performClick()
+        ui.waitForIdle()
         icon("Fenster"); icon("Blase"); icon("Chat öffnen"); icon("Vollbild")
         ui.onNodeWithText("Mein Entwurf").assertExists()
-        icon("Zur Website"); icon("Menü"); icon("Chat")
+        icon("Zur Website"); openChatFromMenu()
         ui.onNodeWithText("Mein Entwurf").assertExists()
-        ui.onNodeWithContentDescription("An OpenAI senden").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("An Harw senden").assertIsNotEnabled()
     }
 
     @Test fun scriptsOffAtStartupDisablesDemo() {
-        ui.mainClock.autoAdvance=false
         ui.activity.getSharedPreferences("browser-options",0).edit().putBoolean("scripts",false).commit()
         ui.activityRule.scenario.recreate()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
         settings(); click("Übersetzung und Modelle")
         ui.onNodeWithText("Lokales Beispiel öffnen").assertIsNotEnabled()
         icon("Zurück");click("Datenschutz und JavaScript")
         ui.onNodeWithText("System-WebView · HTTPS · JavaScript im aktuellen Tab aus").assertExists()
     }
     @Test fun cancelCookieEraseReturnsToWebData() {
-        ui.mainClock.autoAdvance=false
         settings();click("Cookies und Website-Daten")
-        fun dialog(s:String) {ui.onNodeWithText(s).performClick(); ui.mainClock.advanceTimeBy(600)}
+        fun dialog(s:String) {ui.onNodeWithText(s).performScrollTo().performClick(); ui.waitForIdle()}
         ui.onNodeWithText("Nur Cookies löschen").performScrollTo().performClick()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
         ui.onNodeWithText("Nur Cookies löschen?").assertExists()
         ui.onNodeWithText("WebView-Daten").assertDoesNotExist()
         dialog("Abbrechen")
@@ -68,14 +73,12 @@ class EntryTest {
         ui.onNodeWithText("Chat und API").assertExists()
     }
     @Test fun directChatDraftEntryFromSettings() {
-        ui.mainClock.autoAdvance=false
         settings();click("Chat und API");click("Chat öffnen")
         icon("Gespräche");click("Entwurf speichern oder laden")
         ui.onNodeWithText("Chat-Entwurf").performScrollTo().assertIsDisplayed()
     }
     @Test fun internalChatHasOneCardAndResumesDraft() {
-        ui.mainClock.autoAdvance=false
-        icon("Menü");icon("Chat")
+        openChatFromMenu()
         val composer = hasSetTextAction() and hasContentDescription("Nachricht")
         val chatCard = hasText("Chat") and hasClickAction()
         ui.onNode(composer).performTextInput("Im Chat behalten")
@@ -86,15 +89,15 @@ class EntryTest {
         // refusal instead of a numbered title on a host without FEATURE_WEBVIEW.
         val switcher = hasScrollToIndexAction() and hasAnyDescendant(hasContentDescription("Chat-Tab schließen"))
         ui.onNode(switcher).performScrollToIndex(0)
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
         val browser = hasText("Tab 1") or hasText("Offline · Worker-Schutz fehlt")
         ui.onNode(browser and hasClickAction()).assertIsNotSelected().performClick()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
         ui.onNode(composer).assertDoesNotExist()
         ui.onNodeWithContentDescription("Chat öffnen").assertExists()
         icon("Tabs")
         ui.onNode(chatCard).assertIsNotSelected().performClick()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
         ui.onNode(composer and hasText("Im Chat behalten")).assertExists()
         icon("Tabs");icon("Chat-Tab schließen")
         ui.onNode(composer).assertDoesNotExist()
@@ -104,35 +107,32 @@ class EntryTest {
         ui.onNodeWithContentDescription("Chat-Tab schließen").assertDoesNotExist()
     }
     @Test fun windowOverviewLinksAndOptimizer() {
-        ui.mainClock.autoAdvance=false
-        icon("Neuer Tab");icon("Tabs")
-        ui.onNodeWithText("Tabs verwalten").performClick();ui.mainClock.advanceTimeBy(600)
+        newTab();icon("Tabs")
+        ui.onNodeWithText("Tabs verwalten").performClick();ui.waitForIdle()
         ui.onNodeWithText("Fensterübersicht").assertExists()
-        ui.onNodeWithText("Optimizer").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Optimizer").performClick();ui.waitForIdle()
         ui.onNodeWithText("Ressourcen verwalten").assertExists()
         ui.onNodeWithText("Keine inaktiven Tabs zum Ruhen verfügbar.").assertExists()
-        ui.onNodeWithText("Tabs").performClick();ui.mainClock.advanceTimeBy(600)
-        ui.onNodeWithText("Favoriten").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Tabs").performClick();ui.waitForIdle()
+        ui.onNodeWithText("Favoriten").performClick();ui.waitForIdle()
         ui.onNodeWithText("Noch keine Favoriten").assertExists()
         icon("Zurück")
-        ui.onNodeWithText("Verlauf").performClick();ui.mainClock.advanceTimeBy(600)
+        ui.onNodeWithText("Verlauf").performClick();ui.waitForIdle()
         ui.onNodeWithText("Noch kein Verlauf").assertExists()
     }
 
     @Test fun sessionTabManager() {
-        ui.mainClock.autoAdvance=false
-        icon("Neuer Tab");icon("Tabs");ui.onNodeWithText("Tabs verwalten").performClick();ui.mainClock.advanceTimeBy(600)
+        newTab();icon("Tabs");ui.onNodeWithText("Tabs verwalten").performClick();ui.waitForIdle()
         ui.onAllNodesWithContentDescription("Anheften")[0].performClick()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
         ui.onNodeWithContentDescription("Lösen").assertExists()
         icon("Tab 2 schließen")
         ui.onNodeWithContentDescription("Tab 1 schließen").assertIsNotEnabled()
     }
     @Test fun settingsAreReachableAndIndependent() {
-        ui.mainClock.autoAdvance = false
         fun click(label: String) {
             ui.onNode(hasAnyAncestor(isDialog()) and hasText(label)).performClick()
-            ui.mainClock.advanceTimeBy(600)
+            ui.waitForIdle()
         }
         settings(); this.click("Übersetzung und Modelle"); this.click("Beispielmodell")
         click("Eigenes Übersetzungsmodell")
@@ -142,7 +142,7 @@ class EntryTest {
         org.junit.Assert.assertEquals(Profile(Mode.OWN, literary = true), readProfile(prefs))
         readProfile(prefs).copy(cloud = true).save(prefs)
         ui.activityRule.scenario.recreate()
-        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
         settings(); this.click("Übersetzung und Modelle"); this.click("Beispielmodell")
         ui.onNodeWithText("Modell · Feder").assertExists()
         ui.onNodeWithText("✓ Eigenes Übersetzungsmodell").assertExists()

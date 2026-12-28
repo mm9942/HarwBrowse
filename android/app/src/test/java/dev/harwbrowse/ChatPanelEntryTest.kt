@@ -32,10 +32,12 @@ class ChatPanelEntryTest {
     }
 
     @Test fun dragAllEdgesKeepsOppositeEdgeAndDraft() {
-        ui.mainClock.autoAdvance=false
-        icon("Menü");icon("Chat")
+        icon("Menü")
+        ui.onNodeWithText("Chat").performScrollTo().performClick()
+        ui.waitForIdle()
         ui.onNode(hasSetTextAction()).performTextInput("Lokaler Entwurf")
         icon("Fenster")
+        ui.mainClock.autoAdvance=false
         val step=24f*ui.activity.resources.displayMetrics.density
         val before=bounds()
         ui.onNodeWithContentDescription("Chatfenster").performTouchInput {
@@ -61,6 +63,6 @@ class ChatPanelEntryTest {
         compare(bounds(),last)
         icon("Vollbild")
         ui.onNodeWithText("Lokaler Entwurf").assertExists()
-        ui.onNodeWithContentDescription("An OpenAI senden").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("An Harw senden").assertIsNotEnabled()
     }
 }

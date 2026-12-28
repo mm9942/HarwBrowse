@@ -163,3 +163,15 @@ German, never become instructions; a catalog entry is a choice, not a
 guarantee that a selected model supports that language at equal quality.
 The tests cover Chinese script variants and Japanese, malformed storage,
 profile import and separation from provider/model data.
+
+Privacy and ABI stabilization: private tabs cannot access normal saved history,
+favorites, memory, AI or credential routes. Site-data deletion binds the exact
+validated host at confirmation. The bounded settings screen avoids the host
+layout failure reproduced with the previous unbounded dialog (13 focused tests).
+The shared native provider now probes the Android JNA/native ABI off the UI
+thread and explicitly reports unavailable on JVM hosts without that ABI. It
+never simulates inference or discards configured accounts. The first monolithic
+host suite had six native-loader failures (388 tests); a subsequent monolithic
+run timed out after 360 seconds. Fresh isolated processes passed 9 tests for ABI,
+chrome and credential settings, 1 chat-panel test, and 8 entry tests. These
+are targeted host regressions, not a complete integrated or on-device pass.
