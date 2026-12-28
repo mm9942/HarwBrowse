@@ -116,8 +116,8 @@ android {
         buildConfigField("String", "HARW_OWNER_CERT_SHA256", "\"$harwOwnerCertSha256\"")
         minSdk = 28
         targetSdk = 35
-        versionCode = 32
-        versionName = "0.1-beta.22"
+        versionCode = 33
+        versionName = "0.1-beta.23"
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {

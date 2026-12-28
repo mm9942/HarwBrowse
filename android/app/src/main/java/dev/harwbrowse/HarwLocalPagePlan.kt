@@ -83,7 +83,36 @@ internal class DocumentUndo(
     override fun close() { closed=true }
 }
 
-private enum class DocumentRunStage { Capture,Prepare,Review,Dispatch,Validate,Apply,Complete }
+internal enum class DocumentRunStage { Capture,Prepare,Review,Dispatch,Validate,Apply,Complete }
+
+/** Shared consumer fence for the actual whole-document provider path.
+ * Network work is invoked exactly once with the approved frame. A provider
+ * can call the guard between its own bounded batches. Recheck renderer source
+ * and foreground authority again after the last result, before apply. */
+internal suspend fun dispatchReviewedDocument(
+    frame:RenderIr,
+    current:()->Boolean,
+    verifySource:suspend ()->Boolean,
+    execute:suspend (RenderIr,suspend ()->Boolean)->List<String>,
+    apply:suspend (RenderIr,List<String>)->Boolean,
+    stage:(DocumentRunStage)->Unit
+) {
+    suspend fun verified():Boolean {
+        currentCoroutineContext().ensureActive()
+        if(!current())return false
+        val valid=verifySource()
+        currentCoroutineContext().ensureActive()
+        return valid&&current()
+    }
+    repeat(2){check(verified())}
+    stage(DocumentRunStage.Dispatch)
+    val values=execute(frame){verified()}.toList()
+    stage(DocumentRunStage.Validate)
+    currentCoroutineContext().ensureActive()
+    check(values.size==frame.slots.size && verified())
+    stage(DocumentRunStage.Apply)
+    check(current() && apply(frame,values))
+}
 
 internal class HarwLocalPagePlan private constructor(
     private val tab:Tab, private val choice:HarwPageChoice, override val grant:WorldGrant,
@@ -210,17 +239,13 @@ internal class HarwLocalPagePlan private constructor(
         submitted=true
         val bridge=checkNotNull(tab.article);val native=checkNotNull(permit)
         try {
-            repeat(2){check(current()==grant && tab.article===bridge && transition{bridge.verifyDocument(shown,it)}==WorldState.Review)}
-            stage=DocumentRunStage.Dispatch
-            val values=native.execute(shown) {
-                current()==grant && tab.article===bridge &&
-                    transition{bridge.verifyDocument(shown,it)}==WorldState.Review
-            }
-            stage=DocumentRunStage.Validate
-            currentCoroutineContext().ensureActive()
-            check(current()==grant && tab.article===bridge && values.size==shown.slots.size)
-            stage=DocumentRunStage.Apply
-            check(transition {bridge.applyDocument(shown,values,it)}==WorldState.Applied)
+            dispatchReviewedDocument(shown,
+                current={current()==grant && tab.article===bridge},
+                verifySource={transition{bridge.verifyDocument(shown,it)}==WorldState.Review},
+                execute={fresh,verify->native.execute(fresh,verify)},
+                apply={fresh,values->transition{bridge.applyDocument(fresh,values,it)}==WorldState.Applied},
+                stage={stage=it}
+            )
             restoredOnly=true;stage=DocumentRunStage.Complete
             return !bridge.moreInQueue
         } catch(e:CancellationException) {throw e}
