@@ -949,7 +949,10 @@ class MainActivity : ComponentActivity() {
             if(demo)tab.reload()
             return true
         }
-        var mode by remember { mutableStateOf(ChatView.Web) }
+        var normalMode by remember { mutableStateOf(ChatView.Web) }
+        // Read the active profile even on implicit tab changes (close/discard).
+        // A post-composition effect would expose the old panel for one frame.
+        val mode by remember { derivedStateOf { normalMode.forProfile(tab.isPrivate) } }
         var chatOpen by remember {mutableStateOf(false)}
         val chat = mode == ChatView.Full
         val prefs = remember { getSharedPreferences("translation-preview", MODE_PRIVATE) }
@@ -1081,7 +1084,7 @@ class MainActivity : ComponentActivity() {
         val frequent=if(historyLog.enabled && frequentVisible) historyLog.frequent() else emptyList()
         fun dismiss() {dock=if(mode==ChatView.Full) Dock.Idle else if(!tab.demo && tab.address.isEmpty()) Dock.Expanded else Dock.Idle}
         fun leavePage() {
-            page=if(stack.isEmpty()) "" else stack.removeAt(stack.lastIndex)
+            page=popAllowedSetting(stack,tab.isPrivate)
         }
         fun show(name:String) {
             if(!settingAllowed(name,tab.isPrivate)) {
@@ -1107,7 +1110,7 @@ class MainActivity : ComponentActivity() {
             if(item.restoredPending)item.resumeRecovered()
             page=""
             stack.clear()
-            mode=if(mode==ChatView.Full) ChatView.Bubble else mode
+            normalMode=if(mode==ChatView.Full) ChatView.Bubble else mode
             dock=if(!item.demo && item.address.isEmpty()) Dock.Expanded else Dock.Idle
         }
         // Hydrate only after a verified read. Never replace a tab the user
@@ -1172,7 +1175,7 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this,result.message,Toast.LENGTH_LONG).show()
                 return false
             }
-            if(mode==ChatView.Full) mode=ChatView.Bubble
+            if(mode==ChatView.Full) normalMode=ChatView.Bubble
             page=""
             stack.clear()
             dock=Dock.Idle
@@ -1210,7 +1213,7 @@ class MainActivity : ComponentActivity() {
                     tab=next
                     page=""
                     stack.clear()
-                    if(chat) mode=ChatView.Bubble
+                    if(chat) normalMode=ChatView.Bubble
                     dock=Dock.Idle
                     refreshSleeping()
                     true
@@ -1282,14 +1285,14 @@ class MainActivity : ComponentActivity() {
                 "back" -> {if(tab.back)tab.previous();dismiss()}
                 "forward" -> {if(tab.forward)tab.next();dismiss()}
                 "new","home" -> {
-                    if(tabs.size<8 && !tab.busy) {open(false);if(chat)mode=ChatView.Bubble;dock=Dock.Expanded}
+                    if(tabs.size<8 && !tab.busy) {open(false);if(chat)normalMode=ChatView.Bubble;dock=Dock.Expanded}
                     else {filter=""; show("manage")}
                 }
                 "newPrivate" -> {
                     if(open(false,privateMode=true)) {
                         page=""
                         stack.clear()
-                        mode=ChatView.Web
+                        normalMode=ChatView.Web
                         dock=Dock.Expanded
                     }
                 }
@@ -1318,10 +1321,10 @@ class MainActivity : ComponentActivity() {
                 "revoke" -> { dismiss(); tab.revoke() }
                 "more" -> dock=if(dock==Dock.More) Dock.Expanded else Dock.More
                 "manage" -> {filter="";show("manage")}
-                "closeChat" -> {session.invalidateDirect();chatOpen=false;mode=ChatView.Web;session.pane="";dock=if(home)Dock.Expanded else Dock.Idle}
+                "closeChat" -> {session.invalidateDirect();chatOpen=false;normalMode=ChatView.Web;session.pane="";dock=if(home)Dock.Expanded else Dock.Idle}
                 "chat" -> {
                     if(tab.isPrivate) Toast.makeText(this,"Der Chat gehört zum normalen Profil. Wechsle zuerst in einen normalen Tab.",Toast.LENGTH_SHORT).show()
-                    else {chatOpen=true;mode=ChatView.Full;page="";stack.clear();dock=Dock.Idle}
+                    else {chatOpen=true;normalMode=ChatView.Full;page="";stack.clear();dock=Dock.Idle}
                 }
                 "reload" -> {
                     val current=tab
@@ -1394,7 +1397,7 @@ class MainActivity : ComponentActivity() {
                     !settings && !dataOpen && !confirmClear
             }
             presentChat={ route ->
-                if(tab.sheet || dataOpen || settings || page.isNotEmpty() ||
+                if(tab.isPrivate || tab.sheet || dataOpen || settings || page.isNotEmpty() ||
                     !session.openEnrolled(route)) false
                 else { action("chat"); true }
             }
@@ -1416,11 +1419,11 @@ class MainActivity : ComponentActivity() {
                 page.isNotEmpty() -> leavePage()
                 dock in listOf(Dock.Tabs,Dock.Address,Dock.Quick,Dock.More) -> dismiss()
                 mode==ChatView.Full && session.pane!="" -> session.pane=""
-                mode==ChatView.Full -> { mode=ChatView.Bubble;dismiss() }
+                mode==ChatView.Full -> { normalMode=ChatView.Bubble;dismiss() }
                 mode==ChatView.Panel && session.pane!="" -> session.pane=""
-                mode==ChatView.Panel -> mode=ChatView.Bubble
+                mode==ChatView.Panel -> normalMode=ChatView.Bubble
                 !home && (dock==Dock.Expanded || dock==Dock.Hidden) -> dock=Dock.Idle
-                mode==ChatView.Bubble -> mode=ChatView.Web
+                mode==ChatView.Bubble -> normalMode=ChatView.Web
                 !tab.busy -> {dispatch.invalidate();tab.previous()}
             }
         }
@@ -1553,10 +1556,10 @@ class MainActivity : ComponentActivity() {
                             else -> 0.dp
                         }
                         Box(Modifier.fillMaxSize().padding(bottom=reserve)) {
-                            if(!tab.sheet) ChatLayer(mode,session,scope,viewportWidth,viewportHeight,
+                            if(!tab.isPrivate && !tab.sheet) ChatLayer(mode,session,scope,viewportWidth,viewportHeight,
                                 openTabs={dock=Dock.Tabs},hideBubble=modal || finding || tab.sheet ||
                                     (mode==ChatView.Bubble && dock==Dock.Hidden),account=account,provider=plan) {
-                                if(it==ChatView.Web) action("closeChat") else {mode=it;dismiss()}
+                                if(it==ChatView.Web) action("closeChat") else {normalMode=it;dismiss()}
                             }
                         }
                         Box(Modifier.fillMaxSize().padding(bottom=if(chat)0.dp else occupancy)) {
@@ -1759,7 +1762,7 @@ class MainActivity : ComponentActivity() {
                                 if(open(false,disableScripts=true)) {
                                     page=""
                                     stack.clear()
-                                    if(chat) mode=ChatView.Bubble
+                                    if(chat) normalMode=ChatView.Bubble
                                     dock=Dock.Expanded
                                 }
                             }
@@ -1818,7 +1821,7 @@ class MainActivity : ComponentActivity() {
                             if(BuildConfig.DEBUG) {
                                 MenuRow("edit","Beispielmodell") {settings=true}
                                 MenuRow("browser","Lokales Beispiel öffnen",scripts && tabs.size<8 && !tab.busy) {
-                                    open(true);mode=ChatView.Web;page="";stack.clear();dock=Dock.Expanded
+                                    open(true);normalMode=ChatView.Web;page="";stack.clear();dock=Dock.Expanded
                                 }
                             }
                         }

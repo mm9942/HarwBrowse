@@ -44,6 +44,9 @@ internal enum class PanelSize(val label:String,val icon:String) {
 
 internal enum class ChatView { Web, Full, Panel, Bubble }
 
+internal fun ChatView.forProfile(privateMode:Boolean):ChatView =
+    if(privateMode) ChatView.Web else this
+
 // Use for both menu variants. Minimizing keeps the conversation available for reopening.
 internal fun ChatView.chatMenuItem():Triple<String,String,String> =
     if(this==ChatView.Panel || this==ChatView.Full) Triple("close","Chat schließen","closeChat")
