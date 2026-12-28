@@ -12,12 +12,20 @@ import org.junit.Test
 /** No SDK, credentials, WebView or transport. Exercise the same dispatch and
  * final apply fence as the production document consumer. */
 class PageRoleWorkflowTest {
-    private class Fixture : PageRoleAdapter {
+    private class Fixture(secondSemantic: Semantic = Semantic.Prose) : PageRoleAdapter {
         val frame = RenderIr("fixture", "visit", 1, 2, listOf(
             RenderIrSlot(1, 1, Semantic.Heading, "第一章"),
-            RenderIrSlot(2, 2, Semantic.Prose, "朝です。")
+            RenderIrSlot(2, 2, secondSemantic, "朝です。")
         ))
         val translated = listOf("Chapter one", "Morning.")
+        var expected = translated
+        var applied: List<String>? = null
+        var hintSupport = true
+        var legacyOnly = false
+        var reportedBytes: Int? = null
+        var received: PageTranslationHints? = null
+        val roleFrames = mutableMapOf<PageRole, RenderIr>()
+        var compile: (List<String>, List<PageHint>) -> List<String> = { values, _ -> values }
         val routes = PageRole.entries.associateWith { role ->
             val plan = role == PageRole.Translation || role == PageRole.Verification
             val choice = if (plan) HarwPageChoice("chatgpt-plan", "fixture", "a".repeat(64))
@@ -37,8 +45,8 @@ class PageRoleWorkflowTest {
         var during: suspend (PageRole) -> Unit = {}
         var result: (PageRole) -> PageRoleResult = { role ->
             when (role) {
-                PageRole.Terminology -> PageRoleResult.Terms(listOf(PageFinding(1, "Chapter")))
-                PageRole.Continuity -> PageRoleResult.Relations(listOf(PageFinding(2, "Morning scene")))
+                PageRole.Terminology -> PageRoleResult.Terms(listOf(PageFinding(1, "章", "Chapter")))
+                PageRole.Continuity -> PageRoleResult.Relations(listOf(PageFinding(2, "朝", "Morning scene")))
                 PageRole.Translation -> PageRoleResult.Translation(translated)
                 PageRole.Verification -> PageRoleResult.Verification(true)
             }
@@ -46,29 +54,57 @@ class PageRoleWorkflowTest {
 
         override fun resolve(role: PageRole) = routes[role]
         override suspend fun quote(binding: PageRoleBinding, frame: RenderIr, target: Target): HarwDocumentReview {
-            check(frame === this.frame && target == Target.English)
-            return quoteChange(HarwDocumentReview(binding.choice, binding.endpoint, 2,
+            check(target == Target.English)
+            roleFrames[binding.role] = frame
+            return quoteChange(HarwDocumentReview(binding.choice, binding.endpoint, frame.slots.size,
                 if (binding.role == PageRole.Translation) 10 else 1, 200, 1000))
         }
+
+        override suspend fun quoteWithHints(
+            disclosure: PageHintDisclosure, frame: RenderIr, target: Target
+        ) = if (hintSupport) quote(disclosure.destination, frame, target) else null
 
         override suspend fun open(input: PageRoleInput): PageRolePermit {
             val role = input.step.binding.role
             check(opened == released)
-            check(input.frame === frame && input.target == Target.English)
-            if (role == PageRole.Verification) check(input.candidate == translated)
+            check(input.frame == roleFrames[role] && input.target == Target.English)
+            if (role != PageRole.Translation) check(input.hints == null)
+            if (role == PageRole.Verification) check(input.candidate == expected)
             else check(input.candidate == null)
             opened.add(role)
             val actual = openChange(input.step.budget)
-            suspend fun request(verify: suspend () -> Boolean): PageRoleResult {
+            suspend fun request(verify: suspend () -> Boolean, context: PageTranslationHints? = null): PageRoleResult {
+                if (context != null) {
+                    check(role == PageRole.Translation)
+                    received = context
+                }
                 repeat(actual.requests) {
                     check(verify())
                     sent.add(role)
                     during(role)
                     check(verify())
                 }
-                return result(role)
+                val answer = result(role)
+                return if (context != null && answer is PageRoleResult.Translation)
+                    PageRoleResult.Translation(compile(answer.values, context.items)) else answer
             }
             if (role == PageRole.Translation) {
+                val prepared = input.hints
+                if (prepared != null && !legacyOnly) {
+                    return HintedTranslationRolePermit(input, object : HintedDocumentPermit {
+                        override val hints: PageTranslationHints = prepared
+                        override val encodedHintBytes = reportedBytes ?: (prepared.payloadBytes + 32 * prepared.items.size)
+                        override val review = actual.copy(inputBytes = actual.inputBytes + encodedHintBytes)
+                        override suspend fun execute(
+                            fresh: RenderIr, hints: PageTranslationHints, verify: suspend () -> Boolean
+                        ): List<String> {
+                            check(fresh === frame && hints === prepared)
+                            return (request(verify, hints) as PageRoleResult.Translation).values
+                        }
+                        override fun cancel() { cancelled.add(role) }
+                        override fun close() { released.add(role); afterRelease(role) }
+                    })
+                }
                 return TranslationRolePermit(input, object : HarwDocumentPermit {
                     override val review = actual
                     override suspend fun execute(fresh: RenderIr, verify: suspend () -> Boolean): List<String> {
@@ -93,7 +129,8 @@ class PageRoleWorkflowTest {
 
         suspend fun run(workflow: PageRoleWorkflow, shown: PageWorkflowReview = workflow.review) =
             workflow.confirm(shown, { source }, { fresh, values ->
-                check(fresh === frame && values == translated && opened == released)
+                check(fresh === frame && values == expected && opened == released)
+                applied = values
                 applies++
                 true
             }, {})
@@ -104,7 +141,7 @@ class PageRoleWorkflowTest {
         val workflow = f.prepare()
         val review = workflow.review
         check(f.opened.isEmpty() && f.sent.isEmpty())
-        check(review.requests == 13L && review.inputBytes == 800L && review.reservedOutputTokens == 4000L)
+        check(review.requests == 13L && review.inputBytes == 800L + 4096L && review.reservedOutputTokens == 4000L)
         check(review.steps.map { it.binding } == PageRole.entries.map { f.routes.getValue(it) })
         check(review.steps.filter { it.receivesCandidate }.single().binding.role == PageRole.Verification)
         val suggestions = f.run(workflow)
@@ -115,11 +152,93 @@ class PageRoleWorkflowTest {
         check(f.sent.size == 13 && f.applies == 1)
     }
 
+    @Test fun reviewedHintsReachOnlyThePinnedTranslationPermitAndChangeItsCandidate() = runBlocking {
+        val f = Fixture()
+        f.expected = listOf("Part one", "Dawn.")
+        val normal = f.result
+        f.result = { role -> when (role) {
+            PageRole.Terminology -> PageRoleResult.Terms(listOf(PageFinding(1, "章", "Part")))
+            PageRole.Continuity -> PageRoleResult.Relations(listOf(PageFinding(2, "朝", "Dawn")))
+            else -> normal(role)
+        } }
+        f.compile = { base, items ->
+            check(items.map { it.role } == listOf(PageRole.Terminology, PageRole.Continuity))
+            val hints = items.associate { it.finding.slot to it.finding }
+            check(hints.getValue(1L).evidence == "章" && hints.getValue(2L).evidence == "朝")
+            listOf(base[0].replace("Chapter", hints.getValue(1L).text),
+                base[1].replace("Morning", hints.getValue(2L).text))
+        }
+        val workflow = f.prepare()
+        val disclosure = checkNotNull(workflow.review.hintTransfer)
+        check(disclosure.sources == listOf(f.routes[PageRole.Terminology], f.routes[PageRole.Continuity]))
+        check(disclosure.destination == f.routes[PageRole.Translation])
+        check(disclosure.maxBytes == 4096 && workflow.review.inputBytes == 4896L)
+        check(f.sent.isEmpty())
+        f.run(workflow)
+        check(f.received?.disclosure === disclosure && f.applied == f.expected && f.applied != f.translated)
+        check(f.applies == 1 && f.sent.size == 13)
+    }
+
+    @Test fun badEvidenceAndNavigationTextCannotBecomeHints() = runBlocking {
+        val invalid = listOf(
+            listOf(PageFinding(2, "章", "wrong source")),
+            listOf(PageFinding(9, "章", "unknown slot")),
+            listOf(PageFinding(1, "章", "one"), PageFinding(1, "章", "two")),
+            List(9) { PageFinding(1, "章", "value") },
+            listOf(PageFinding(1, "章", "界".repeat(700))),
+            listOf(PageFinding(1, "章", "\\".repeat(1010)))
+        )
+        for (rows in invalid) {
+            val f = Fixture()
+            f.result = { PageRoleResult.Terms(rows) }
+            check(runCatching { f.run(f.prepare()) }.isFailure)
+            check(f.opened == listOf(PageRole.Terminology) && f.applies == 0)
+        }
+        for (semantic in listOf(Semantic.Navigation, Semantic.Button, Semantic.Menu, Semantic.Label)) {
+            val f = Fixture(semantic)
+            val run = f.prepare()
+            check(f.roleFrames.getValue(PageRole.Continuity).slots.map { it.id } == listOf(1L))
+            check(f.roleFrames.getValue(PageRole.Terminology).slots.map { it.id } == listOf(1L))
+            check(f.roleFrames[PageRole.Translation] === f.frame)
+            // An auxiliary result that cites the excluded second slot must stop here.
+            check(runCatching { f.run(run) }.isFailure)
+            check(PageRole.Translation !in f.opened && f.applies == 0)
+        }
+    }
+
+    @Test fun noHintSupportOverBudgetOrChangedRecipientNeverFallsBack() = runBlocking {
+        val unsupported = Fixture()
+        unsupported.hintSupport = false
+        check(runCatching { unsupported.prepare() }.isFailure && unsupported.opened.isEmpty())
+        val tooLarge = Fixture()
+        tooLarge.quoteChange = { it.copy(inputBytes = 192 * 1024) }
+        check(runCatching { tooLarge.prepare() }.isFailure && tooLarge.sent.isEmpty())
+        for (reason in listOf("legacy", "under", "over", "changed")) {
+            val f = Fixture()
+            val run = f.prepare(setOf(PageRole.Terminology, PageRole.Translation))
+            check(run.review.hintBytes == 2048 && run.review.inputBytes == 2448L)
+            when (reason) {
+                "legacy" -> f.legacyOnly = true
+                "under" -> f.reportedBytes = 0
+                "over" -> f.reportedBytes = 2049
+                "changed" -> f.afterRelease = {
+                    val old = f.routes.getValue(PageRole.Translation)
+                    f.routes[PageRole.Translation] = old.copy(choice = old.choice.copy(accountRef = "b".repeat(64)))
+                }
+            }
+            check(runCatching { f.run(run) }.isFailure)
+            check(f.sent == listOf(PageRole.Terminology) && f.applies == 0)
+            check(f.released == f.opened)
+        }
+    }
+
     @Test fun optionalRolesAreExplicitAndAnotherReviewCannotAuthorizeThisPage() = runBlocking {
         val f = Fixture()
         val only = setOf(PageRole.Translation)
         check(runCatching { f.prepare(setOf(PageRole.Verification)) }.isFailure)
+        f.hintSupport = false
         val first = f.prepare(only)
+        check(first.review.hintTransfer == null && first.review.inputBytes == 200L)
         val second = f.prepare(only)
         check(runCatching { f.run(first, second.review) }.isFailure)
         check(f.sent.isEmpty())
@@ -192,7 +311,7 @@ class PageRoleWorkflowTest {
 
     @Test fun invalidOrRejectedResultsNeverReachRenderer() = runBlocking {
         val failures = listOf(
-            PageRole.Terminology to PageRoleResult.Terms(listOf(PageFinding(99, "wrong slot"))),
+            PageRole.Terminology to PageRoleResult.Terms(listOf(PageFinding(99, "章", "wrong slot"))),
             PageRole.Continuity to PageRoleResult.Terms(emptyList()),
             PageRole.Translation to PageRoleResult.Translation(listOf("one")),
             PageRole.Translation to PageRoleResult.Translation(listOf("one", "<button>")),
