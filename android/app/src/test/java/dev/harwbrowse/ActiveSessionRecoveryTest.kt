@@ -1,6 +1,8 @@
 package dev.harwbrowse
 
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +24,73 @@ class ActiveSessionRecoveryTest {
         assertFalse(encoded.contains("hidden"));assertFalse(encoded.contains("private.example"));assertFalse(encoded.contains("fixture"))
         assertEquals(0,ActiveSessionCodec.capture(true,raw,2).selected)
     }
+    @Test fun manualLayoutSurvivesFreshIdsAndFilteredTabsWithoutReorderingCreationSlots()=runBlocking {
+        val first=RecoverySource("https://reader.example.com/book/5/",false,false,true,
+            workLabel="Band A",liveId="live-a")
+        val sources=listOf(
+            first,first.copy(privateMode=true,workLabel="Privat",liveId="live-private"),
+            first.copy(demo=true,liveId="live-demo"),
+            first.copy(url="invalid",liveId="live-invalid"),
+            first.copy(workLabel="Band B",liveId="live-b"),
+            first.copy(url="",liveId="live-new"))
+        val order=listOf("live-b","live-private","live-demo","live-invalid","live-a","closed")
+        val captured=ActiveSessionCodec.capture(true,sources,4,order,TabSort.Recent,OverviewGrouping.Work)
+        var disk=emptyList<String>()
+        fun store()=ActiveSessionPersistence({disk},{disk=it;true})
+        val owner=store()
+        assertNotNull(owner.load())
+        assertTrue(owner.save(captured))
+        assertFalse(disk.joinToString().contains("live-"))
+        assertFalse(disk.joinToString().contains("Privat"))
+        val restored=requireNotNull(store().load())
+        assertEquals(listOf("Band A","Band B","Band A"),restored.tabs.map {it.workLabel})
+        assertEquals(restored.tabs[0].url,restored.tabs[1].url)
+        assertEquals(1,restored.selected)
+        assertEquals(TabSort.Recent,restored.sort)
+        assertEquals(OverviewGrouping.Work,restored.grouping)
+        assertEquals(listOf("new-b","new-a"),restored.restoredOrder(listOf("new-a","new-b","new-unranked")))
+        assertEquals(ActiveSessionSnapshot(false,0,emptyList()),
+            ActiveSessionCodec.capture(false,sources,4,order,TabSort.Recent,OverviewGrouping.Work))
+    }
+
+    @Test fun versionOneKeepsSelectionAndDefaultsToNewestWithoutInventingManualRanks() {
+        val fields=ActiveSessionCodec.encode(ActiveSessionSnapshot(true,1,
+            listOf(RecoveryTab("",false),RecoveryTab("",true))))
+        val legacy=listOf("""{"format":1,"enabled":true,"selected":1}""")+fields.drop(1)
+        val restored=requireNotNull(ActiveSessionCodec.decode(legacy))
+        assertEquals(1,restored.selected)
+        assertEquals(TabSort.Newest,restored.sort)
+        assertEquals(OverviewGrouping.Flat,restored.grouping)
+        assertTrue(restored.restoredOrder(listOf("a","b")).isEmpty())
+        assertEquals(restored,ActiveSessionCodec.decode(ActiveSessionCodec.encode(restored)))
+    }
+
+    @Test fun automaticSortAndGroupingSurviveWithoutManualOrder() {
+        val sources=listOf(RecoverySource("",false,false,true,liveId="a"))
+        for(sort in TabSort.entries) for(group in OverviewGrouping.entries) {
+            val snapshot=ActiveSessionCodec.capture(true,sources,0,emptyList(),sort,group)
+            val restored=requireNotNull(ActiveSessionCodec.decode(ActiveSessionCodec.encode(snapshot)))
+            assertEquals(sort,restored.sort)
+            assertEquals(group,restored.grouping)
+            assertTrue(restored.manual.isEmpty())
+        }
+    }
+
+    @Test fun invalidLayoutCannotReplaceTheStoredSession()=runBlocking {
+        val fields=ActiveSessionCodec.encode(ActiveSessionSnapshot(true,0,
+            listOf(RecoveryTab("",false),RecoveryTab("",true))))
+        fun changed(key:String,value:Any)=listOf(JSONObject(fields.first()).put(key,value).toString())+fields.drop(1)
+        for(raw in listOf("[0,0]","[-1]","[2]","[1.5]","[\"1\"]","[0,1,2]"))
+            assertNull(ActiveSessionCodec.decode(changed("manual",JSONArray(raw))))
+        assertNull(ActiveSessionCodec.decode(changed("sort","Unknown")))
+        assertNull(ActiveSessionCodec.decode(changed("format",3)))
+        var writes=0
+        val owner=ActiveSessionPersistence({changed("grouping","Unknown")},{writes++;true})
+        assertNull(owner.load())
+        assertFalse(owner.save(ActiveSessionSnapshot(true,0,emptyList())))
+        assertEquals(0,writes)
+    }
+
     @Test fun restoredTabIsVisibleAsPendingButDoesNotLoadUntilSelected() {
         val context=org.robolectric.RuntimeEnvironment.getApplication()
         val tab=Tab(context,false,true,false,OriginHistory())

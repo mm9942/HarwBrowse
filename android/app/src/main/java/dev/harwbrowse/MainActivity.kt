@@ -916,6 +916,7 @@ class MainActivity : ComponentActivity() {
         var manualOrder by remember { mutableStateOf(emptyList<String>()) }
         var restoredOrder by remember {mutableStateOf(emptyList<TabLedger.Id>())}
         var sort by remember { mutableStateOf(TabSort.Newest) }
+        var overviewEdited by remember { mutableStateOf(false) }
         fun closeTab(item:Tab) {
             if (item.busy || tabs.size<=1 || !tabs.remove(item)) return
             dispatch.invalidate()
@@ -1058,8 +1059,8 @@ class MainActivity : ComponentActivity() {
         val selectedTab=tab.id
         fun activeSnapshot()=ActiveSessionCodec.capture(restoreEnabled,tabs.map {item->
             if(item.isPrivate||item.demo)RecoverySource("",item.isPrivate,item.demo,false)
-            else RecoverySource(item.address,false,false,item.scripts,item.pinned,item.category,item.topic,item.workLabel)
-        },tabs.indexOf(tab))
+            else RecoverySource(item.address,false,false,item.scripts,item.pinned,item.category,item.topic,item.workLabel,item.id)
+        },tabs.indexOf(tab),manualOrder,sort,grouping)
         SideEffect {
             ledger.recordSelections(record)
             for(key in engines.keys.toList()) if(normalRows.none {it.id==key}) engines.remove(key)?.let {ledger.close(it)}
@@ -1133,11 +1134,17 @@ class MainActivity : ComponentActivity() {
                 if(replace) {
                     dispatch.invalidate();tabs.clear();tabs.addAll(candidates)
                     val next=candidates[loaded.selected];tab=next;next.selected=++selectionCounter
-                    manualOrder=candidates.map{it.id}
                     if(next.restoredPending&&networkReady)next.resumeRecovered()
                     dock=if(next.address.isEmpty())Dock.Expanded else Dock.Idle
                     window.decorView.post {initial.dispose()}
                 }else{tabs.addAll(candidates)}
+                // A slow vault read must not undo changes made in the overview
+                // or replace the order of an explicitly loaded layout.
+                if(!overviewEdited) {
+                    manualOrder=loaded.restoredOrder(candidates.map{it.id})
+                    sort=loaded.sort
+                    grouping=loaded.grouping
+                }
             }
             restoreReady=true
             snapshotFlow{activeSnapshot()}.collect {snapshot->
@@ -1233,6 +1240,7 @@ class MainActivity : ComponentActivity() {
             if(!restored.adopt(ledger,approved,by,order)) return false
             ledger=restored
             if(!saving) {
+                overviewEdited=true
                 val layout=restored.snapshot()
                 grouping=when(layout.grouping) {
                     TabLedger.GroupBy.ORIGIN,TabLedger.GroupBy.HOST->OverviewGrouping.Site
@@ -1430,7 +1438,9 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this@MainActivity,"Öffne zuerst eine Website.",Toast.LENGTH_SHORT).show()
                     else -> show(route)
                 } },::leavePage,privateMode=tab.isPrivate)
-                "manage" -> TabOverview(tabs,rows,tab,manualOrder,sort,filter,{restoredOrder=emptyList();manualOrder=it},{restoredOrder=emptyList();sort=it},::activate,::closeTab,
+                "manage" -> TabOverview(tabs,rows,tab,manualOrder,sort,filter,
+                    {overviewEdited=true;restoredOrder=emptyList();manualOrder=it},
+                    {overviewEdited=true;restoredOrder=emptyList();sort=it},::activate,::closeTab,
                     { item ->
                         if(item in tabs && !item.isPrivate && !item.busy && sleeping.size<32 && directOrigin(item.origin)==item.origin) {
                             val id=engines[item.id]
@@ -1444,7 +1454,7 @@ class MainActivity : ComponentActivity() {
                     },if(tab.isPrivate)emptyList() else sleeping,::restore,{i->renderedSleepers.getOrNull(i)?.let {
                         ledger.close(it.id)
                         refreshSleeping()
-                    }},chatOpen&&!tab.isPrivate,chat,::action,::leavePage,grouping,{grouping=it})
+                    }},chatOpen&&!tab.isPrivate,chat,::action,::leavePage,grouping,{overviewEdited=true;grouping=it})
                 "fixture" -> if(BuildConfig.DEBUG) ScreenPage("Lokales Beispiel",::leavePage) {
                     if(tab.demo && tab.status=="Original" && tab.ready && !tab.busy) {
                         LocalEditor(applicationContext) {group,values ->
@@ -1637,7 +1647,7 @@ class MainActivity : ComponentActivity() {
                         "diagnostics" -> if(!tab.isPrivate) BrowserExitDiagnosticsPanel()
                         "tabs" -> {
                             if(restoreReady)PreferenceSwitch("Normale Tabs automatisch wiederherstellen",restoreEnabled){restoreEnabled=it}
-                            Text("Sichere Adressen, Auswahl und Tab-Beschriftungen bleiben lokal verschlüsselt; private Tabs und Zugangsdaten nicht.")
+                            Text("Die Sitzung speichert sichere Adressen, Auswahl, Beschriftungen, Reihenfolge und Gruppierung lokal verschlüsselt. Private Tabs und Zugangsdaten bleiben ausgeschlossen.")
                             if(recoveryStore.notice.isNotBlank())Text(recoveryStore.notice,style=MaterialTheme.typography.bodySmall)
                             PreferenceSwitch("Schnellansicht nach Domain gruppieren",grouped) {
                                 grouped=it;prefs.edit().putBoolean("grouped",it).apply()
