@@ -71,6 +71,18 @@ class ChromeParityTest {
         ui.onNodeWithContentDescription("Erweitertes Menü").performClick()
         ui.onNodeWithText("Zurück").assertIsDisplayed()
     }
+    private fun rightAlignedMenu() {
+        val outer = ui.onNodeWithContentDescription("Schnellaktionen").fetchSemanticsNode().boundsInRoot
+        ui.onNodeWithContentDescription("Menü").performClick()
+        val row = ui.onNode(hasText("Tabs verwalten") and hasClickAction())
+            .performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        check(kotlin.math.abs(row.right - outer.right) <= 2f) {
+            "Menu right edge ${row.right} must align with outer dock edge ${outer.right}"
+        }
+    }
+    @Test @Config(qualifiers="w390dp-h820dp") fun menuAlignedRight390()=rightAlignedMenu()
+    @Test @Config(qualifiers="w500dp-h820dp") fun menuAlignedRight500()=rightAlignedMenu()
+
     @Test fun quickOrderIgnoresManagerPinAndSelection() {
         val a=TabRow("a","https://safe.invalid","A",0,8L,30L,true,"a")
         val b=a.copy(id="b",created=1,pinned=false,selected=1L)

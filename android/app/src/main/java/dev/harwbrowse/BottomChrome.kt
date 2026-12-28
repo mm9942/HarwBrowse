@@ -76,13 +76,10 @@ internal fun AddressDockFrame(count:Int,hasSite:Boolean,canNew:Boolean,menuActiv
                 DockIcon("settings",if(hasSite)"Website-Informationen" else "Einstellungen",true,iconWidth) {
                     action(if(hasSite)"siteInfo" else "settings")
                 }
-                IconButton({action("more")},Modifier.width(iconWidth).height(48.dp).semantics{contentDescription="Menü"}) {
-                    Box(Modifier.size(30.dp).background(if(menuActive)c.primary else c.primaryContainer,CircleShape),
-                        contentAlignment=Alignment.Center) {
-                        CompositionLocalProvider(LocalContentColor provides if(menuActive)c.onPrimary else c.primary) {
-                            Glyph("menu",Modifier.size(19.dp))
-                        }
-                    }
+                IconButton({action("more")},Modifier.width(iconWidth).height(48.dp).semantics{
+                    contentDescription="Menü";stateDescription=if(menuActive)"Geöffnet" else "Geschlossen"
+                },colors=IconButtonDefaults.iconButtonColors(contentColor=c.primary)) {
+                    Glyph("menu",Modifier.size(19.dp))
                 }
             }
             Surface(onClick={action("tabs")},modifier=Modifier.width(cap).height(height)
@@ -96,7 +93,7 @@ internal fun AddressDockFrame(count:Int,hasSite:Boolean,canNew:Boolean,menuActiv
             }
             Surface(onClick={action("quick")},modifier=Modifier.width(cap).height(height)
                 .semantics{contentDescription="Schnellaktionen";stateDescription=if(quickActive)"Geöffnet" else "Geschlossen"},
-                shape=CircleShape,color=if(quickActive)c.primary else c.surfaceContainerLow,
+                shape=CircleShape,color=if(quickActive)c.primary else c.primaryContainer,
                 contentColor=if(quickActive)c.onPrimary else c.primary,
                 border=BorderStroke(1.dp,c.primary),shadowElevation=2.dp) {
                 Box(contentAlignment=Alignment.Center) {Glyph("menu",Modifier.size(21.dp))}
@@ -195,27 +192,33 @@ internal fun BoxScope.BrowserMenu(home:Boolean,canSave:Boolean,saved:Boolean,
                                  canClose:Boolean,fixture:Boolean,paragraphAvailable:Boolean=false,mode:ChatView,back:Boolean,forward:Boolean,canOpen:Boolean,canOpenPrivate:Boolean,privateMode:Boolean,action:(String)->Unit) {
     val colors=MaterialTheme.colorScheme
     val items=browserMenuItems(home,canSave,saved,fixture,paragraphAvailable,mode,privateMode)
-    Box(Modifier.align(Alignment.BottomCenter).widthIn(max=620.dp).fillMaxWidth().padding(start=10.dp,end=116.dp,top=10.dp,bottom=4.dp),
+    BoxWithConstraints(Modifier.align(Alignment.BottomCenter).widthIn(max=620.dp).fillMaxWidth(),
         contentAlignment=Alignment.BottomEnd) {
-        Surface(shape=RoundedCornerShape(22.dp),color=colors.surfaceContainerHigh,
-            border=BorderStroke(1.dp,colors.outlineVariant),shadowElevation=4.dp,
-            modifier=Modifier.widthIn(max=320.dp)) {
-            Column(Modifier.padding(vertical=8.dp)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                    MenuNavigation("back","Zurück",back,Modifier.weight(1f)) {action("back")}
-                    MenuNavigation("forward","Vorwärts",forward,Modifier.weight(1f)) {action("forward")}
-                }
-                HorizontalDivider(Modifier.padding(horizontal=12.dp,vertical=5.dp),color=colors.outlineVariant)
-                Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState())) {
-                    items.forEach { (icon,title,route) ->
-                        MenuRow(icon,title,when(route) {"close"->canClose;"new"->canOpen;"newPrivate"->canOpenPrivate && PrivateProfileLease.available();else->true}) {action(route)}
+        // Preserve the menu's existing width budget (126 dp total side insets)
+        // while docking its right edge to the outer quick-action button.
+        val edge=if(maxWidth<360.dp)8.dp else 10.dp
+        Box(Modifier.fillMaxWidth().padding(start=126.dp-edge,end=edge,top=10.dp,bottom=4.dp),
+            contentAlignment=Alignment.BottomEnd) {
+            Surface(shape=RoundedCornerShape(22.dp),color=colors.surfaceContainerHigh,
+                border=BorderStroke(1.dp,colors.outlineVariant),shadowElevation=4.dp,
+                modifier=Modifier.widthIn(max=320.dp)) {
+                Column(Modifier.padding(vertical=8.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                        MenuNavigation("back","Zurück",back,Modifier.weight(1f)) {action("back")}
+                        MenuNavigation("forward","Vorwärts",forward,Modifier.weight(1f)) {action("forward")}
                     }
-                    if (!home && !fixture && canSave) {
-                        HorizontalDivider(Modifier.padding(horizontal=12.dp,vertical=5.dp),color=colors.outlineVariant)
-                        MenuRow("settings","Autofill für diese Seite aktivieren") {action("autofill")}
-                        MenuRow("settings","Passkeys für diese Seite aktivieren") {action("passkey")}
-                        MenuRow("settings","Passwortmanager auswählen") {action("credentialSettings")}
-                        MenuRow("close","Seitenfreigaben widerrufen") {action("revoke")}
+                    HorizontalDivider(Modifier.padding(horizontal=12.dp,vertical=5.dp),color=colors.outlineVariant)
+                    Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState())) {
+                        items.forEach { (icon,title,route) ->
+                            MenuRow(icon,title,when(route) {"close"->canClose;"new"->canOpen;"newPrivate"->canOpenPrivate && PrivateProfileLease.available();else->true}) {action(route)}
+                        }
+                        if (!home && !fixture && canSave) {
+                            HorizontalDivider(Modifier.padding(horizontal=12.dp,vertical=5.dp),color=colors.outlineVariant)
+                            MenuRow("settings","Autofill für diese Seite aktivieren") {action("autofill")}
+                            MenuRow("settings","Passkeys für diese Seite aktivieren") {action("passkey")}
+                            MenuRow("settings","Passwortmanager auswählen") {action("credentialSettings")}
+                            MenuRow("close","Seitenfreigaben widerrufen") {action("revoke")}
+                        }
                     }
                 }
             }
