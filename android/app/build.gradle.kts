@@ -79,7 +79,15 @@ if (sharedSdk != null) {
         }
     }
 }
+// This source target only selects an adapter after all export pins above
+// pass. The separate UI gate stays closed during binding verification.
+val analysisSourceRevision = "8d18f3bcb29883c14c863a9ee6cb4685dd9cfa14"
+val analysisBindings = sharedSdk != null &&
+    sharedSdk.resolve("HARW_SOURCE_REVISION").readText().trim() == analysisSourceRevision
 android {
+    sourceSets.getByName("main").java.srcDir(
+        if (analysisBindings) "src/withPageAnalysisSdk/java" else "src/noPageAnalysisSdk/java"
+    )
     if (sharedSdk != null) {
         defaultConfig.ndk.abiFilters.add("arm64-v8a")
         sourceSets.getByName("main").java.srcDirs(sharedSdk.resolve("source"), sharedSdk.resolve("uniffi"), "src/withSharedProviderSdk/java")
