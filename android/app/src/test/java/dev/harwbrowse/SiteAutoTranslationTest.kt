@@ -23,6 +23,46 @@ class SiteAutoTranslationTest {
         check(!policy.wants(origin,Target.Deutsch))
         check(!policy.reserve(origin,Target.Deutsch,slot.copy(epoch=3),review))
     }
+    @Test fun encryptedPreferenceRestoresIntentNotDispatchAuthority() {
+        val first=SiteAutoTranslation()
+        check(first.enable(origin,Target.Deutsch,review))
+        val saved=checkNotNull(first.preferenceSnapshot())
+        check(saved==listOf("$origin\tde"))
+        val second=SiteAutoTranslation(restorationPending=true)
+        check(second.preferenceSnapshot()==null)
+        check(second.restorePreferences(saved))
+        check(second.prefers(origin,Target.Deutsch))
+        check(!second.wants(origin,Target.Deutsch))
+        check(second.offer(origin,Target.Deutsch))
+        check(!second.reserve(origin,Target.Deutsch,slot,review))
+        second.noteReviewOffered(origin)
+        check(!second.offer(origin,Target.Deutsch))
+        check(second.enable(origin,Target.Deutsch,review))
+        check(second.reserve(origin,Target.Deutsch,slot,review))
+        second.disable(origin)
+        check(second.preferenceSnapshot()==emptyList<String>())
+        check(!second.offer(origin,Target.Deutsch))
+    }
+    @Test fun earlyRevocationAndNewChoiceWinOverLateStorageRead() {
+        val policy=SiteAutoTranslation(restorationPending=true)
+        policy.disable(origin)
+        check(policy.enable("https://kakuyomu.jp",Target.English,review))
+        check(policy.restorePreferences(listOf("$origin\tde","https://kakuyomu.jp\tde")))
+        check(!policy.enabled(origin))
+        check(policy.prefers("https://kakuyomu.jp",Target.English))
+        check(policy.preferenceSnapshot()==listOf("https://kakuyomu.jp\ten"))
+        policy.pauseForReview("https://kakuyomu.jp")
+        check(!policy.offer("https://kakuyomu.jp",Target.English))
+    }
+    @Test fun corruptStoredRulesDoNotArmOrOverwriteTheVault() {
+        val policy=SiteAutoTranslation(restorationPending=true)
+        check(!policy.restorePreferences(listOf("$origin\tde","$origin\ten")))
+        check(policy.preferenceSnapshot()==null)
+        check(!policy.offer(origin,Target.Deutsch))
+        check(SiteTranslationPreferenceCodec.decode(listOf("$origin/path\tde"))==null)
+        check(SiteTranslationPreferenceCodec.decode(listOf("$origin\tnot-a-language"))==null)
+        check(SiteTranslationPreferenceCodec.decode(listOf("$origin\tde\tsecret"))==null)
+    }
     @Test fun boundedPageAndSessionBudgetNoReplay() {
         val policy=SiteAutoTranslation()
         check(!policy.enable("https://ncode.syosetu.com/path",Target.Deutsch,review))
@@ -31,5 +71,6 @@ class SiteAutoTranslationTest {
         check(!policy.reserve(origin,Target.Deutsch,slot,review.copy(reservedOutputTokens=65537)))
         repeat(16){check(policy.reserve(origin,Target.Deutsch,slot.copy(epoch=it.toLong()+1),review))}
         check(!policy.reserve(origin,Target.Deutsch,slot.copy(epoch=100),review))
+        check(!policy.offer(origin,Target.Deutsch))
     }
 }

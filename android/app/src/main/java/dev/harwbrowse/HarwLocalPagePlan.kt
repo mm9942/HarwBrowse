@@ -242,8 +242,13 @@ internal class HarwLocalPagePlan private constructor(
         if(automatic&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0) {
             autoDispatched=true
             val reviewed=active.review
-            if(reviewed!=null&&active.current()==active.grant&&siteAuto?.reserve(tab.origin,target,tab.slot,reviewed)==true)
+            if(reviewed!=null&&active.current()==active.grant&&siteAuto?.reserve(tab.origin,target,tab.slot,reviewed)==true) {
                 dispatch(active,shown)
+            } else {
+                siteAuto?.pauseForReview(tab.origin)
+                enableAuto=siteAuto?.prefers(tab.origin,target)==true
+                status="Automatik pausiert. Prüfe Anbieter und Seitenbudget vor dem manuellen Übersetzen."
+            }
         }
     }
     fun close() {
@@ -328,16 +333,16 @@ internal class HarwLocalPagePlan private constructor(
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Diese Website immer übersetzen",style=MaterialTheme.typography.titleSmall)
-                            Text("Nur in dieser App-Sitzung, mit diesem Anbieter und dieser Sprache. Bis zu 32 weitere Modellanfragen; Kosten möglich.",style=MaterialTheme.typography.bodySmall)
+                            Text("Website-Regel wird verschlüsselt gespeichert. Anbieter in jeder App-Sitzung neu bestätigen. Bis zu 32 automatische Modellanfragen; Kosten möglich.",style=MaterialTheme.typography.bodySmall)
                         }
-                        Switch(checked=enableAuto||siteAuto.matches(tab.origin,target,choice),onCheckedChange={checked->
+                        Switch(checked=enableAuto||siteAuto.prefers(tab.origin,target),onCheckedChange={checked->
                             enableAuto=checked
                             if(!checked)siteAuto.disable(tab.origin)
                         })
                     }
                 }
                 Button(onClick={
-                    if(enableAuto)active.review?.let {siteAuto?.enable(tab.origin,target,it)}
+                    if(enableAuto||siteAuto?.prefers(tab.origin,target)==true)active.review?.let {siteAuto?.enable(tab.origin,target,it)}
                     dispatch(active,shown)
                 },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {Text("Ganze Seite übersetzen")}
             }

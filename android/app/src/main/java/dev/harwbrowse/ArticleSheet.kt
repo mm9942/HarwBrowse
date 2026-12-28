@@ -78,7 +78,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     var requestedLocal by remember {mutableStateOf<HarwPageChoice?>(null)}
     val autoRequested=remember(tab,slot){tab.takeAutoTranslation()}
     var automatic by remember {mutableStateOf(false)}
-    var enableAuto by remember(origin,target) {mutableStateOf(false)}
+    var enableAuto by remember(origin,target) {mutableStateOf(siteAuto?.prefers(origin,target)==true)}
     LaunchedEffect(tab,slot) {
         localRuntimeReady=HarwPageProvider.runtimeAvailable()
         localChoice=try {if(localRuntimeReady)HarwPageProvider.selected(tab.view.context.applicationContext) else null}
@@ -95,9 +95,12 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     LaunchedEffect(autoRequested,localLoading,localChoice,localMode,tab.pagePrepared) {
         val choice=localChoice
         if(autoRequested&&localMode&&!localLoading&&choice!=null&&available(choice)&&
-            siteAuto?.matches(origin,target,choice)==true&&selected(tab)&&tab.slot===slot&&
+            siteAuto?.prefers(origin,target)==true&&selected(tab)&&tab.slot===slot&&
             tab.currentArticle(url)&&tab.pagePrepared&&tab.article==null) {
-            automatic=true;requestedLocal=choice
+            automatic=siteAuto.matches(origin,target,choice)
+            enableAuto=true
+            if(!automatic)siteAuto.pauseForReview(origin)
+            requestedLocal=choice
         }
     }
     val inProgress=running!=null
@@ -153,7 +156,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             val native=localChoice?.takeIf(::available) ?: return
             if(bridge==null && !inProgress && tab.pagePrepared && tab.slot===slot && tab.address==url &&
                 tab.currentArticle(url) && ArticleApproval.foregroundEligibleUrl(url,origin)) {
-                dropTerms(); automatic=false; requestedLocal=native
+                dropTerms(); automatic=false; enableAuto=enableAuto||siteAuto?.prefers(origin,target)==true; requestedLocal=native
             }
             return
         }
@@ -348,12 +351,13 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 Row(Modifier.fillMaxWidth().padding(end=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Diese Website immer übersetzen",style=MaterialTheme.typography.titleSmall)
-                        Text("Aktuelle App-Sitzung · nur geöffnete Seiten",style=MaterialTheme.typography.bodySmall)
+                        Text("Verschlüsselt gespeichert · Anbieter je App-Sitzung bestätigen",style=MaterialTheme.typography.bodySmall)
                     }
-                    Switch(checked=enableAuto||localChoice?.let{siteAuto.matches(origin,target,it)}==true,
+                    Switch(checked=enableAuto||siteAuto.prefers(origin,target),
                         enabled=siteAuto.enabled(origin)||(unavailable==null&&bridge==null&&!inProgress),
                         onCheckedChange={checked->enableAuto=checked;if(!checked)siteAuto.disable(origin)})
                 }
+                if(siteAuto.storageNotice.isNotBlank())Text(siteAuto.storageNotice,style=MaterialTheme.typography.bodySmall)
             }
             localMenu?.invoke()
         }) else ({

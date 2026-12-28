@@ -957,7 +957,21 @@ class MainActivity : ComponentActivity() {
         val webData=remember { WebData() }
         val session=chatSession
         val defaults=remember(options) {DirectDefaults(options)}
-        val siteAuto=remember {SiteAutoTranslation()}
+        val siteAuto=remember {SiteAutoTranslation(restorationPending=true)}
+        LaunchedEffect(siteAuto) {
+            val vault=SiteTranslationPreferenceCodec.vault
+            val restored=withContext(Dispatchers.IO){vault.read(applicationContext)}
+            if(siteAuto.restorePreferences(restored)) {
+                var saved=restored
+                snapshotFlow {siteAuto.preferenceSnapshot()}.collect {next ->
+                    if(next!=null&&next!=saved) {
+                        val ok=withContext(Dispatchers.IO){vault.save(applicationContext,next)}
+                        siteAuto.noteStorageResult(ok)
+                        if(ok)saved=next
+                    }
+                }
+            }
+        }
         // This free local open-source distribution uses its own registrations.
         // No sign-in or network request is started until the user chooses Connect.
         val plan=remember {ChatGptProvider.eligibleLocalApp(applicationContext)}
@@ -1030,10 +1044,10 @@ class MainActivity : ComponentActivity() {
         // Observe the actual committed navigation/isolated channel. No page
         // fetching, no background tab processing, no retry after a dismissal.
         LaunchedEffect(tab,tab.slot,tab.ready,tab.pagePrepared,tab.origin,defaults.target,
-            siteAuto.wants(tab.origin,defaults.target),defaults.useHarwProvider,chat,page,settings,dataOpen,finding,dock) {
-            if(defaults.useHarwProvider && siteAuto.wants(tab.origin,defaults.target) && !home && !chat &&
+            siteAuto.offer(tab.origin,defaults.target),defaults.useHarwProvider,chat,page,settings,dataOpen,finding,dock) {
+            if(defaults.useHarwProvider && siteAuto.offer(tab.origin,defaults.target) && !home && !chat &&
                 page.isEmpty()&&!settings&&!dataOpen&&!finding&&dock in setOf(Dock.Idle,Dock.Expanded)&&hasWindowFocus()) {
-                tab.requestAutoTranslation()
+                if(tab.requestAutoTranslation()&&!siteAuto.wants(tab.origin,defaults.target))siteAuto.noteReviewOffered(tab.origin)
             }
         }
         val rows=tabs.mapIndexed { i,item ->
