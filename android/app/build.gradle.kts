@@ -35,7 +35,7 @@ val sharedSdk = providers.gradleProperty("harwCommonAppSdk").orNull?.let(::file)
 if (sharedSdk != null) {
     check(inputs == null) { "Use one Harwness Android SDK, not two overlapping native ABIs" }
     val expected = mapOf(
-        "jni/arm64-v8a/libharw_mobile_ffi.so" to "79b64d7f3a5a8010dd232c8c46ef68baa02e0f4722b974f76bc87304d1a697a6",
+        "jni/arm64-v8a/libharw_mobile_ffi.so" to "7a141fd2ced76df34a243ca479b6aa21f1a4d4b2b93c7caab08af1014b88603e",
         "uniffi/uniffi/harw_mobile_ffi/harw_mobile_ffi.kt" to "5ed6485e23db0aa304ac41a21f4cf17238c8db89f86fe22c377196b32a440170",
         "jna-5.17.0.aar" to "4dbeffffa665d97ad5aa7eee297531d3c841a86716ab7f774fd6956422b3cf38",
         "source/dev/harw/mobile/AppProviderSettings.kt" to "d64b6f0b42b1b987c63c08b9a3bac9847547e2c31c77fabd5d6bb097d1dc03d2",
@@ -47,7 +47,7 @@ if (sharedSdk != null) {
     require(!Files.isSymbolicLink(sharedSdk.toPath())) { "Linked SDK root is not allowed" }
     val revisionFile=sharedSdk.resolve("HARW_SOURCE_REVISION")
     require(revisionFile.isFile && !Files.isSymbolicLink(revisionFile.toPath()) &&
-        revisionFile.readText().trim()=="1c70f915392ff0d184f37e5ca141953384076e24"){"Unexpected common Harwness SDK source revision"}
+        revisionFile.readText().trim()=="1d5c6d28ad194082d03ce23bff94b4afabae3493"){"Unexpected common Harwness SDK source revision"}
     val actual = listOf("source", "uniffi", "jni").flatMap { root ->
         val directory = sharedSdk.resolve(root)
         require(directory.isDirectory && !Files.isSymbolicLink(directory.toPath()))
@@ -116,8 +116,8 @@ android {
         buildConfigField("String", "HARW_OWNER_CERT_SHA256", "\"$harwOwnerCertSha256\"")
         minSdk = 28
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.1-beta.21"
+        versionCode = 32
+        versionName = "0.1-beta.22"
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {

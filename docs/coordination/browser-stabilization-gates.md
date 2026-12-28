@@ -127,3 +127,36 @@ checks and 17 isolated Chrome/entry/chat panel tests passed; the four real
 Chromium synthetic fixtures passed again, including zero new origin requests
 during capture/apply/undo. The Android exit diagnostic is for subsequent
 device testing; no physical crash cause or repair is claimed.
+
+### Beta 22 integrated device-qualification candidate
+
+The Beta 21 physical screenshots distinguished a missing isolated document
+channel from a rejected model dispatch/response. No on-device crash trace
+or live provider response was supplied; the physical cause remains open.
+The new build uses one persistent isolated execution world per WebView and
+navigation-specific message signals and hashed entrypoints. Successful
+handshake no longer removes a live native script hook; cleanup is confined
+to retirement. Both exact navigation and authority checks still apply.
+The rectangular menu keeps its width, docks to the right, and only the
+outer quick-action button receives the accent background.
+
+Harwness common SDK source is exactly
+`1d5c6d28ad194082d03ce23bff94b4afabae3493` (clean checkout), native ARM64
+SHA-256 `7a141fd2ced76df34a243ca479b6aa21f1a4d4b2b93c7caab08af1014b88603e`.
+The SDK export verified all nine input hashes; generated Kotlin ABI and
+shared Kotlin source hashes are unchanged. Rust distinguishes fixed
+admission, response completion, tool replies, missing usage, output cap,
+missing or oversized document response, invalid JSON, count and literals.
+No validation was weakened; no retry or extra origin fetch was added.
+Browser diagnostics persist only the approved fault category and timestamp,
+not arbitrary provider errors, page text or credentials.
+
+The exact integrated pin passed 48 core Android host tests and 19 isolated
+Chrome/entry/chat panel tests, with zero failures. Five real synthetic
+Chromium fixtures passed, including overlapping generation registration,
+page-world non-exposure, exact apply/undo and zero new origin requests.
+Harwness additionally passed seven focused native local/external provider
+tests and 779 protocol library tests. Physical S26 WebView, configured
+account inference, recovery after real process termination and deployed
+Gateway enrollment are still independent acceptance gates. A signed APK
+is an installable device test candidate, not proof of those gates.
