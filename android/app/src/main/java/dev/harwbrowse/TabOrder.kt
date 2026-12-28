@@ -110,3 +110,9 @@ internal fun homeGroups(rows:List<TabRow>,current:String,manual:List<String>,
         first.category.trim().ifEmpty {first.origin} to group
     }
 }
+
+
+// Blank overview is an explicit tab switcher. A typed query never searches
+// across normal and private profiles; private labels stay session-only.
+internal fun overviewSearchRows(rows:List<TabRow>,privateMode:Boolean,query:String):List<TabRow> =
+    if(query.isBlank())rows else rows.filter {it.privateScope==privateMode}

@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun ScreenPage(title:String,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
+internal fun ScreenPage(title:String,close:()->Unit,scrollState:ScrollState=rememberScrollState(),content:@Composable ColumnScope.()->Unit) {
     Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
             Row(Modifier.widthIn(max=620.dp).fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -31,7 +31,7 @@ internal fun ScreenPage(title:String,close:()->Unit,content:@Composable ColumnSc
                 Text(title,Modifier.weight(1f).semantics {heading()},style=MaterialTheme.typography.titleLarge,
                     maxLines=2,overflow=TextOverflow.Ellipsis)
             }
-            Column(Modifier.widthIn(max=620.dp).fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+            Column(Modifier.widthIn(max=620.dp).fillMaxWidth().weight(1f).verticalScroll(scrollState)
                 .padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 content()
                 Spacer(Modifier.height(32.dp))
@@ -58,8 +58,13 @@ internal val preferenceItems=listOf(
     Triple("login","eye","Passkeys und Autofill")
 )
 
+// Private browsing must not open the normal profile's saved browsing,
+// AI, credential or layout data through either a menu or a settings search.
+internal fun settingAllowed(route:String,privateMode:Boolean):Boolean =
+    !privateMode || route !in setOf("tabs","history","favorites","memory","model","chat","sdk","login")
+
 @Composable
-internal fun SettingsHome(open:(String)->Unit,close:()->Unit) {
+internal fun SettingsHome(open:(String)->Unit,close:()->Unit,privateMode:Boolean=false) {
     var query by remember {mutableStateOf("")}
     val c=MaterialTheme.colorScheme
     val focus=LocalFocusManager.current
@@ -100,7 +105,7 @@ internal fun SettingsHome(open:(String)->Unit,close:()->Unit) {
         .replace(marks,"").lowercase(Locale.ROOT)
         .replace("ß","ss")
     val terms=fold(query).split(' ').filter {it.isNotBlank()}
-    val routes=preferenceItems.associateBy {it.first}
+    val routes=preferenceItems.filter {settingAllowed(it.first,privateMode)}.associateBy {it.first}
     // Do not hide new destinations introduced by the account or provider owners.
     val more=routes.keys - sections.flatMap {it.second}.toSet()
     val visible=(sections+("Weitere Einstellungen" to more.toList())).mapNotNull { (section,keys) ->

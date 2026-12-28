@@ -24,6 +24,25 @@ class PrivateProfilePolicyTest {
         assertTrue(overviewGroups(listOf(normal,isolated),OverviewGrouping.Site).any{it.first=="Privat"})
         assertTrue(TabLayout.snapshot(listOf(isolated),TabSort.Newest,emptyList()).isEmpty())
     }
+    @Test fun privateRoutesExposeNoNormalProfileDataOrAiTools() {
+        val prohibited=setOf("tabs","history","favorites","memory","model","chat","sdk","login")
+        assertTrue(prohibited.all{!settingAllowed(it,true)&&settingAllowed(it,false)})
+        assertTrue(listOf("privacy","storage","permissions","home","manage","find","siteInfo").all{settingAllowed(it,true)})
+        val actions=(browserMenuItems(false,true,false,false,false,ChatView.Web,true)+
+            quickMenuItems(false,true,false,false,false,ChatView.Web,true)).map{it.third}
+        assertFalse(actions.any{it in prohibited || it in setOf("translate","paragraph","star")})
+        assertTrue(actions.containsAll(listOf("reload","new","manage","settings")))
+    }
+
+    @Test fun explicitTabSwitcherCanSwitchProfilesButSearchDoesNotCrossThem() {
+        val normal=TabRow("normal","https://sample.invalid","Shared term",0,2,1,false,"topic")
+        val isolated=normal.copy(id="isolated",title="Shared term private",privateScope=true)
+        val rows=listOf(normal,isolated)
+        assertEquals(rows,overviewSearchRows(rows,true," "))
+        assertEquals(listOf(normal),overviewSearchRows(rows,false,"shared"))
+        assertEquals(listOf(isolated),overviewSearchRows(rows,true,"shared"))
+    }
+
     @Test fun privateOmniboxDoesNotRequestOnlineSuggestionsOrNormalHistory() {
         val sources=OmniSources(OmniScope.Private,"private",emptyList(),
             listOf("https://favorite.invalid"),listOf("https://history.invalid"),true)

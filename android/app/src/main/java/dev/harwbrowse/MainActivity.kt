@@ -928,7 +928,7 @@ class MainActivity : ComponentActivity() {
         var confirmFavoritesClear by remember {mutableStateOf(false)}
         if(confirmFavoritesClear) AlertDialog(onDismissRequest={confirmFavoritesClear=false},
             title={Text("Alle Favoriten entfernen?")},
-            confirmButton={TextButton({confirmFavoritesClear=false;changeFavorite{favoriteStore.clear()}}){Text("Entfernen")}},
+            confirmButton={TextButton({confirmFavoritesClear=false;if(!tab.isPrivate)changeFavorite{favoriteStore.clear()}}){Text("Entfernen")}},
             dismissButton={TextButton({confirmFavoritesClear=false}){Text("Abbrechen")}})
         LaunchedEffect(session) {
             val loaded=withContext(Dispatchers.IO){ChatHistoryCodec.vault.read(applicationContext)}?.let(ChatHistoryCodec::decode)
@@ -990,6 +990,11 @@ class MainActivity : ComponentActivity() {
             page=if(stack.isEmpty()) "" else stack.removeAt(stack.lastIndex)
         }
         fun show(name:String) {
+            if(!settingAllowed(name,tab.isPrivate)) {
+                Toast.makeText(this@MainActivity,"Wechsle dafür in einen normalen Tab.",Toast.LENGTH_SHORT).show()
+                dismiss()
+                return
+            }
             if(page.isNotEmpty() && page!=name) stack.add(page)
             page=name
             dismiss()
@@ -997,7 +1002,11 @@ class MainActivity : ComponentActivity() {
         fun activate(item:Tab) {
             if(item !in tabs || tab.busy) return
             dispatch.invalidate()
-            if(item!==tab) { tab.suspendUi() }
+            if(item!==tab) {
+                tab.suspendUi()
+                dataOpen=false;confirmClear=false;confirmFavoritesClear=false
+                siteVisit=null
+            }
             selectionCounter++
             item.selected=selectionCounter
             tab=item
@@ -1216,14 +1225,10 @@ class MainActivity : ComponentActivity() {
         if(confirmClear) AlertDialog(onDismissRequest={confirmClear=false},
             title={Text("Gespeicherten Browser-Verlauf löschen?")},
             text={Text("Die Adressen und Aufrufzahlen auf diesem Gerät werden gelöscht. Die Aufnahme endet. Favoriten und Chatverläufe bleiben erhalten.")},
-            confirmButton={TextButton({historyStore.requestClear();ledger.clearHistory();tabs.forEach {it.visits=0L;it.selected=0L};selectionCounter=0;confirmClear=false}) {Text("Löschen")}},
+            confirmButton={TextButton({if(!tab.isPrivate){historyStore.requestClear();ledger.clearHistory();tabs.filterNot{it.isPrivate}.forEach {it.visits=0L;it.selected=0L};selectionCounter=0};confirmClear=false}) {Text("Löschen")}},
             dismissButton={TextButton({confirmClear=false}) {Text("Abbrechen")}})
         LaunchedEffect(tab.rendererFailed) {
             if(tab.rendererFailed) {dataOpen=false;settings=false;finding=false;dismiss()}
-        }
-        if(dataOpen && !tab.rendererFailed && (!tab.isPrivate || tab.privateData!=null)) {
-            val scopedData=tab.privateData ?: webData
-            key(scopedData) {WebDataDialog(scopedData){dataOpen=false}}
         }
         DisposableEffect(session) {
             ownerPageVisible = { candidate ->
@@ -1247,8 +1252,9 @@ class MainActivity : ComponentActivity() {
             profile.save(prefs)
             settings=false
         },{settings=false})
-        BackHandler(page.isNotEmpty() || mode!=ChatView.Web || dock!=Dock.Idle && !(home && dock==Dock.Expanded) || tab.busy || tab.back) {
+        BackHandler(dataOpen || page.isNotEmpty() || mode!=ChatView.Web || dock!=Dock.Idle && !(home && dock==Dock.Expanded) || tab.busy || tab.back) {
             when {
+                dataOpen -> dataOpen=false
                 page.isNotEmpty() -> leavePage()
                 dock in listOf(Dock.Tabs,Dock.Address,Dock.Quick,Dock.More) -> dismiss()
                 mode==ChatView.Full && session.pane!="" -> session.pane=""
@@ -1262,13 +1268,18 @@ class MainActivity : ComponentActivity() {
         }
         val screenInsets=browserContentInsets(WindowInsets.safeDrawing,WindowInsets.displayCutout)
         Box(Modifier.fillMaxSize().windowInsetsPadding(screenInsets).imePadding()) {
-            when(page) {
+            if(dataOpen) {
+                val scopedData=if(tab.isPrivate)tab.privateData else webData
+                if(!tab.rendererFailed && scopedData!=null)
+                    key(tab.id,scopedData) {WebDataScreen(scopedData){dataOpen=false}}
+                else ScreenPage("WebView-Daten",{dataOpen=false}) {Text("Das aktuelle Profil ist nicht mehr verfügbar.")}
+            } else when(page) {
                 "settings" -> SettingsHome({ route -> when(route) {
                     "storage" -> dataOpen=true
                     "find" -> if(!home && !chat && tab.ready) action("find") else
                         Toast.makeText(this@MainActivity,"Öffne zuerst eine Website.",Toast.LENGTH_SHORT).show()
                     else -> show(route)
-                } },::leavePage)
+                } },::leavePage,privateMode=tab.isPrivate)
                 "manage" -> TabOverview(tabs,rows,tab,manualOrder,sort,filter,{restoredOrder=emptyList();manualOrder=it},{restoredOrder=emptyList();sort=it},::activate,::closeTab,
                     { item ->
                         if(item in tabs && !item.isPrivate && !item.busy && sleeping.size<32 && directOrigin(item.origin)==item.origin) {
@@ -1280,10 +1291,10 @@ class MainActivity : ComponentActivity() {
                                 refreshSleeping()
                             }
                         }
-                    },sleeping,::restore,{i->renderedSleepers.getOrNull(i)?.let {
+                    },if(tab.isPrivate)emptyList() else sleeping,::restore,{i->renderedSleepers.getOrNull(i)?.let {
                         ledger.close(it.id)
                         refreshSleeping()
-                    }},chatOpen,chat,::action,::leavePage,grouping,{grouping=it})
+                    }},chatOpen&&!tab.isPrivate,chat,::action,::leavePage,grouping,{grouping=it})
                 "fixture" -> if(BuildConfig.DEBUG) ScreenPage("Lokales Beispiel",::leavePage) {
                     if(tab.demo && tab.status=="Original" && tab.ready && !tab.busy) {
                         LocalEditor(applicationContext) {group,values ->
@@ -1385,7 +1396,7 @@ class MainActivity : ComponentActivity() {
                                     .clickable(indication=null,interactionSource=remember {
                                         androidx.compose.foundation.interaction.MutableInteractionSource()
                                     }) {dismiss()})
-                                if(dock==Dock.Tabs) QuickTabSwitcher(tabs,tab,rows,grouped,sleeping,chatOpen,chat,::activate,::closeTab,::restore,::action)
+                                if(dock==Dock.Tabs) QuickTabSwitcher(tabs,tab,rows,grouped,if(tab.isPrivate)emptyList() else sleeping,chatOpen&&!tab.isPrivate,chat,::activate,::closeTab,::restore,::action)
                                 if(dock==Dock.Quick || dock==Dock.More)
                                     BrowserMenu(home,!tab.isPrivate && directOrigin(tab.origin)==tab.origin,
                                         tab.origin in favorites,tabs.size>1 && !tab.busy,tab.demo,tab.article?.hasConfirmedUndo==true,mode,tab.back,tab.forward,
@@ -1437,13 +1448,13 @@ class MainActivity : ComponentActivity() {
                                     },
                                     dismiss = ::dismiss,
                                     dockHeight = { dockPx = it },
-                                    count = tabs.size+sleeping.size+(if(chatOpen)1 else 0),
+                                    count = tabs.size+(if(source.isPrivate)0 else sleeping.size+(if(chatOpen)1 else 0)),
                                     hasSite = !home && directOrigin(source.origin)==source.origin,
                                     chromeAction = ::action
                                 )
                             }
                         } else if(!chat && !tab.sheet) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {dockPx=it.height}) {
-                            BrowserDock(dock,if(home)"" else tab.origin,tabs.size+sleeping.size+(if(chatOpen)1 else 0),
+                            BrowserDock(dock,if(home)"" else tab.origin,tabs.size+(if(tab.isPrivate)0 else sleeping.size+(if(chatOpen)1 else 0)),
                             mode==ChatView.Bubble,::action)
                         }
                         if(finding && !home && !chat && !tab.sheet && !tab.discarded && tab.ready) {
@@ -1483,8 +1494,9 @@ class MainActivity : ComponentActivity() {
                             val current=selection?.first
                             val expected=selection?.second
                             val snapshot=if(current!=null && current===tab && expected!=null) current.sitePrivacy(expected) else null
-                            if(snapshot==null || current==null || expected==null) Text("Website wurde gewechselt. Öffne die Informationen erneut.")
-                            else SitePrivacyPanel(snapshot,current.privateData ?: webData,
+                            val scopedData=if(current?.isPrivate==true) current.privateData else webData
+                            if(snapshot==null || current==null || expected==null || scopedData==null) Text("Website wurde gewechselt. Öffne die Informationen erneut.")
+                            else SitePrivacyPanel(snapshot,scopedData,
                                 current={tab===current && current.sitePrivacy(expected)?.sameAs(snapshot)==true && page=="siteInfo"},
                                 canOpen=tabs.size<8 && !tab.busy && networkReady,
                                 openWithoutScripts={
@@ -1532,7 +1544,7 @@ class MainActivity : ComponentActivity() {
                                 frequentVisible=it;prefs.edit().putBoolean("frequent",it).apply()
                             }
                             Text("Besuche werden nur bei aktivierter Verlaufsaufnahme gezählt.")
-                            MenuRow("history","Verlauf") {show("history")}
+                            if(!tab.isPrivate)MenuRow("history","Verlauf") {show("history")}
                         }
                         "permissions" -> {
                             Text("Kamera, Mikrofon und Standort werden nicht freigegeben. Die Website erhält keine automatische Berechtigung.")
@@ -1579,8 +1591,10 @@ class MainActivity : ComponentActivity() {
                                 scripts=it;options.edit().putBoolean("scripts",it).apply()
                             }
                             Text("Bestehende Tabs bleiben unverändert. Direkte Onion-Ziele gesperrt. Kein vollständiger DNS-Schutz.")
-                            MenuRow("settings","Passwörter, Passkeys & Autofill-Anbieter") {action("credentialSettings")}
-                            Text("Android verwaltet Proton Pass, Google und andere installierte Anbieter. Die Auswahl und Freigabe erfolgen dort.")
+                            if(!tab.isPrivate) {
+                                MenuRow("settings","Passwörter, Passkeys & Autofill-Anbieter") {action("credentialSettings")}
+                                Text("Android verwaltet Proton Pass, Google und andere installierte Anbieter. Die Auswahl und Freigabe erfolgen dort.")
+                            }
                             MenuRow("settings","Cookies und Website-Daten") {dataOpen=true}
                             BlockedFeature(Capability.TOR)
                             HarwVpnStatusPanel()

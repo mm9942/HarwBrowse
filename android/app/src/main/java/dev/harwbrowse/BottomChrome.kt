@@ -111,11 +111,11 @@ internal fun MenuRow(icon:String,label:String,enabled:Boolean=true,action:()->Un
 
 internal fun quickMenuItems(home:Boolean,canSave:Boolean,saved:Boolean,fixture:Boolean,
                             paragraphAvailable:Boolean,mode:ChatView,privateMode:Boolean)=buildList {
-    if(!home && canSave) add(Triple(if(saved)"starFilled" else "star",if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
-    if(!home) add(Triple("history","Lokales Glossar","memory"))
+    if(!home && !privateMode && canSave) add(Triple(if(saved)"starFilled" else "star",if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
+    if(!home && !privateMode) add(Triple("history","Lokales Glossar","memory"))
     if(!privateMode)add(mode.chatMenuItem())
     add(Triple("more","Erweitertes Menü","more"))
-    if(!home) add(Triple("translate",if(fixture)"Lokale Beispielseite" else if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen",if(fixture)"fixture" else "translate"))
+    if(!home && !privateMode) add(Triple("translate",if(fixture)"Lokale Beispielseite" else if(paragraphAvailable)"Übersetzung und Original" else "Seite übersetzen",if(fixture)"fixture" else "translate"))
     // Bottom-aligned reverse-scrolling menu: the refresh button stays nearest
     // the dock rather than being clipped above the other actions.
     if(!home) add(Triple("refresh","Website neu laden","reload"))
@@ -128,11 +128,13 @@ internal fun quickMenuItems(home:Boolean,canSave:Boolean,saved:Boolean,fixture:B
 internal fun browserMenuItems(home:Boolean,canSave:Boolean,saved:Boolean,fixture:Boolean,
                               paragraphAvailable:Boolean,mode:ChatView,privateMode:Boolean)=buildList {
     if(!home) add(Triple("refresh","Website neu laden","reload"))
-    if(!home && canSave) add(Triple(if(saved)"starFilled" else "star",
+    if(!home && !privateMode && canSave) add(Triple(if(saved)"starFilled" else "star",
         if(saved)"Favorit entfernen" else "Favorit hinzufügen","star"))
-    add(Triple("star","Favoriten","favorites"))
-    add(Triple("history","Verlauf","history"))
-    if(!home) {
+    if(!privateMode) {
+        add(Triple("star","Favoriten","favorites"))
+        add(Triple("history","Verlauf","history"))
+    }
+    if(!home && !privateMode) {
         add(Triple("translate",if(fixture)"Lokale Beispielseite" else if(paragraphAvailable)
             "Übersetzung und Original" else "Seite übersetzen",if(fixture)"fixture" else "translate"))
         add(Triple("history","Lokales Glossar","memory"))

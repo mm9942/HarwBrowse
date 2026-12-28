@@ -14,20 +14,20 @@ class PrivacyTargetDialogTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test fun replacingAValidHostCannotLeaveItsPermissionResetArmed() {
-        ui.mainClock.autoAdvance = false
+        // The current dock has a direct settings action and one menu.
+        // Leave the Compose test clock running for scroll-to and dialog animations.
         fun click(node: SemanticsNodeInteraction) {
             node.performClick()
-            ui.mainClock.advanceTimeBy(600)
+            ui.waitForIdle()
         }
-        click(ui.onNodeWithContentDescription("Menü"))
-        click(ui.onNodeWithContentDescription("Erweitertes Menü"))
-        click(ui.onNode(hasText("Einstellungen") and hasAnySibling(hasText("Tab schließen"))).performScrollTo())
+        click(ui.onNodeWithContentDescription("Einstellungen"))
+        ui.onNode(hasSetTextAction()).performTextInput("Cookies")
         click(ui.onNodeWithText("Cookies und Website-Daten").performScrollTo())
 
         fun replace(text: String) {
-            ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()))
+            ui.onNode(hasSetTextAction())
                 .performScrollTo().performTextReplacement(text)
-            ui.mainClock.advanceTimeBy(600)
+            ui.waitForIdle()
         }
         val location = ui.onNodeWithText(Erase.Location.label)
         replace("first.invalid")
@@ -40,7 +40,7 @@ class PrivacyTargetDialogTest {
         ui.onNodeWithText("Nur für https://second.invalid:8443. Der Standort bleibt gesperrt.").assertExists()
         ui.onNodeWithText("WebView-Daten").assertDoesNotExist()
         click(ui.onNodeWithText("Abbrechen"))
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).assertTextContains("second.invalid:8443")
+        ui.onNode(hasSetTextAction()).assertTextContains("second.invalid:8443")
         location.assertIsEnabled()
         ui.onNodeWithText("Zurücksetzen").assertDoesNotExist()
         click(ui.onNodeWithText("Fertig"))

@@ -27,7 +27,7 @@ internal fun TabOverview(tabs:List<Tab>,rows:List<TabRow>,active:Tab,manual:List
     var sortingMenu by remember {mutableStateOf(false)}
     var optimizing by remember {mutableStateOf(false)}
     val c=MaterialTheme.colorScheme
-    val matches=tabGroups(rows,false,false,query,sort,manual).map {it.second.single()}
+    val matches=tabGroups(overviewSearchRows(rows,active.isPrivate,query),false,false,query,sort,manual).map {it.second.single()}
     val ids=tabGroups(rows,false,false,"",sort,manual).map {it.second.single().id}
     val showChat=chatOpen && "Chat".contains(query.trim(),true)
     val resting=rest.withIndex().filter { (_,entry) ->
@@ -42,12 +42,12 @@ internal fun TabOverview(tabs:List<Tab>,rows:List<TabRow>,active:Tab,manual:List
                 Glyph("plus",Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Neu")
             }
         }
-        OverviewNavigation(optimizing,{optimizing=false},{optimizing=true},action)
+        OverviewNavigation(optimizing,active.isPrivate,{optimizing=false},{optimizing=true},action)
         if(optimizing) {
             Text("${tabs.size} geladen · ${rest.size} ruhend",style=MaterialTheme.typography.titleLarge)
             Text("Ruhende Tabs geben ihre WebView frei. Nur die Startadresse und Gruppenzuordnung bleiben erhalten.",
                 color=c.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
-            val eligible=tabs.filter {it!==active && !it.isPrivate && !it.pinned && !it.busy && directOrigin(it.origin)==it.origin}
+            val eligible=tabs.filter {!active.isPrivate && it!==active && !it.isPrivate && !it.pinned && !it.busy && directOrigin(it.origin)==it.origin}
             if(eligible.isEmpty()) Text("Keine inaktiven Tabs zum Ruhen verfügbar.",color=c.onSurfaceVariant)
             eligible.forEach { item ->
                 MenuRow("minimize",item.title.ifBlank { item.origin },rest.size<32) {pending=item}
@@ -115,7 +115,7 @@ internal fun TabOverview(tabs:List<Tab>,rows:List<TabRow>,active:Tab,manual:List
                         }
                         if(query.isNotBlank()) Text("Zum Verschieben die Suche löschen.",style=MaterialTheme.typography.bodySmall)
                         MenuRow("minimize","Tab ruhen lassen",!item.isPrivate && directOrigin(row.origin)==row.origin && !item.busy && rest.size<32) {pending=item}
-                        Text("Gruppen und Themen sind lokal. Sie werden mit der Tab-Anordnung gespeichert.",
+                        Text(if(item.isPrivate)"Private Gruppen und Themen bleiben nur in diesem offenen Tab." else "Gruppen und Themen sind lokal. Sie werden mit der Tab-Anordnung gespeichert.",
                             style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
                         OutlinedTextField(item.category,{item.category=it.take(40)},Modifier.fillMaxWidth(),
                             label={Text("Eigene Gruppe")},singleLine=true)
@@ -152,21 +152,23 @@ internal fun TabOverview(tabs:List<Tab>,rows:List<TabRow>,active:Tab,manual:List
 }
 
 @Composable
-private fun OverviewNavigation(optimizing:Boolean,showTabs:()->Unit,showOptimizer:()->Unit,action:(String)->Unit) {
+private fun OverviewNavigation(optimizing:Boolean,privateMode:Boolean,showTabs:()->Unit,showOptimizer:()->Unit,action:(String)->Unit) {
     val c=MaterialTheme.colorScheme
-    val entries=listOf(
-        Triple("tabs","Tabs",showTabs),
-        Triple("star","Favoriten",{action("favorites")}),
-        Triple("history","Verlauf",{action("history")}),
-        Triple("eye","Privacy",{action("privacy")}),
-        Triple("minimize","Optimizer",showOptimizer)
-    )
+    val entries=buildList<Triple<String,String,()->Unit>> {
+        add(Triple("tabs","Tabs",showTabs))
+        if(!privateMode) {
+            add(Triple("star","Favoriten",{action("favorites")}))
+            add(Triple("history","Verlauf",{action("history")}))
+        }
+        add(Triple("eye","Privacy",{action("privacy")}))
+        add(Triple("minimize","Optimizer",showOptimizer))
+    }
     val large=LocalDensity.current.fontScale>1.3f
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.surfaceContainer)
         .then(if(large)Modifier.horizontalScroll(rememberScrollState()) else Modifier)
         .padding(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
-        entries.forEachIndexed { index,(icon,label,open)->
-            val selected=(index==0 && !optimizing)||(index==4 && optimizing)
+        entries.forEach { (icon,label,open)->
+            val selected=(icon=="tabs" && !optimizing)||(icon=="minimize" && optimizing)
             Column((if(large)Modifier.width(100.dp) else Modifier.weight(1f))
                 .heightIn(min=64.dp).clip(RoundedCornerShape(14.dp))
                 .background(if(selected)c.primaryContainer else c.surfaceContainer)

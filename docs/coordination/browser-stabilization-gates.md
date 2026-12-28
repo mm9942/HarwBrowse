@@ -50,3 +50,25 @@ SDK pin, including the normal/editing geometry on 320/390/412/500 dp and
 submission refusal, actual menu-to-new-tab navigation, tab count and overview,
 and three cutout-inset union regressions. Real S26 density/IME/camera-cutout
 acceptance remains unverified.
+
+### Private profile and data controls
+
+Private settings and menus no longer offer normal-profile history, favorites,
+AI, credential or saved-layout routes. The same guard also applies to direct
+settings navigation. A typed local tab search is scoped to the currently
+active profile; the unfiltered switcher is an explicit user-controlled way
+to switch between profiles. Private mode does not display normal dormant
+tabs or the normal chat; a retired or missing private data scope cannot
+fall back to the normal profile. Global history/favorite deletion is guarded
+against a stale private-profile transition.
+
+Cookie and site-storage settings are now a bounded full settings screen.
+The confirmation screen carries only the frozen deletion request; cancel
+preserves the host input and prior scroll position. A too-long replacement
+clears the previously armed host instead of acting on stale data. The old
+unbounded dialog reproduced a host Robolectric layout/heap failure; this
+change is not a claim about a physical Android crash. The actual searchable
+settings -> data controls -> invalid/replaced host -> exact confirmation ->
+cancel -> close path passes on the host. Thirteen focused tests (four suites)
+including profile policy, data clearing, this UI journey and protected WebView
+navigation on IME submission passed with the same SDK pin. No new APK.

@@ -116,7 +116,7 @@ class WorkerAddressTest {
         assertSame(WorkerGate, RecordingWorkerController.installed)
         ui.onNodeWithContentDescription("Adresse").performClick()
         ui.onNode(hasSetTextAction()).performTextReplacement(url)
-        ui.onNodeWithContentDescription("Öffnen").performClick()
+        ui.onNodeWithContentDescription("Vollständige Adresse").performImeAction()
         ui.runOnIdle {
             val web = checkNotNull(browser(ui.activity.window.decorView))
             assertTrue(Shadow.extract<Any>(web) is ShadowWebView)

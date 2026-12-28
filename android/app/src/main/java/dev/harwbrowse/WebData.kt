@@ -105,33 +105,36 @@ internal class WebData(private val scope:BrowserDataScope=NormalDataScope) {
 }
 
 @Composable
-internal fun WebDataDialog(state:WebData,close:()->Unit) {
+internal fun WebDataScreen(state:WebData,close:()->Unit) {
     var confirm by remember { mutableStateOf<EraseRequest?>(null) }
     var host by remember { mutableStateOf("") }
     val site = PrivacySite.parse(host)
     LaunchedEffect(state) { state.refresh() }
     val scroll = rememberScrollState()
     val request = confirm
+    androidx.activity.compose.BackHandler { if(confirm==null)close() else confirm=null }
     if (request != null) {
-        // Show only the frozen target. Cancel returns to the same input and scroll offset.
+        // Show only the frozen target, in a bounded settings screen rather
+        // than a nested wrap-content dialog. Cancel restores the exact input.
         val cancel = { confirm = null }
-        AlertDialog(onDismissRequest=cancel, title={ Text(request.kind.label+"?") },
-            text={ Text((if(state.label=="Normales Profil")"" else state.label+". ")+request.confirmation(), Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton={ TextButton({
+        ScreenPage(request.kind.label+"?",cancel) {
+            Text((if(state.label=="Normales Profil")"" else state.label+". ")+request.confirmation(),
+                style=MaterialTheme.typography.bodyLarge)
+            Button({
                 if (confirm === request && state.pending == null) {
-                    confirm = null
-                    host = ""
+                    confirm=null
+                    host=""
                     state.erase(request)
                 }
-            }, enabled=state.pending==null) {
+            },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),enabled=state.pending==null) {
                 Text(if(request.kind==Erase.Location) "Zurücksetzen" else "Jetzt löschen")
-            } },
-            dismissButton={ TextButton(cancel) { Text("Abbrechen") } })
+            }
+            OutlinedButton(cancel,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {Text("Abbrechen")}
+        }
         return
     }
     fun label(value:Boolean?)=when(value) { true->"an"; false->"aus"; null->"unbekannt" }
-    AlertDialog(onDismissRequest=close,title={Text("WebView-Daten")},
-        text={Column(Modifier.verticalScroll(scroll)) {
+    ScreenPage("WebView-Daten",close,scrollState=scroll) {
             Text("WebView-Daten · "+state.label+". Drittanbieter-Cookies bleiben je Tab gesperrt.")
             Text("Cookies zulassen · wirksam ${label(state.permitted)}")
             state.requested?.let { Text("Zuletzt angefordert · ${label(it)}") }
@@ -149,6 +152,8 @@ internal fun WebDataDialog(state:WebData,close:()->Unit) {
             OutlinedTextField(
                 // An oversized paste must never leave the previous deletion target armed.
                 value = host, onValueChange = { host = if (it.length <= 259) it else "" },
+                modifier=Modifier.fillMaxWidth(),
+                shape=androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
                 singleLine = true, enabled = state.pending == null,
                 label = { Text("Host, z. B. shop.example") },
                 isError = host.isNotEmpty() && site == null
@@ -162,7 +167,8 @@ internal fun WebDataDialog(state:WebData,close:()->Unit) {
             }
             Text(state.result)
             Text("Offene Seiten können erneut Daten anlegen. Verlauf, Favoriten, Entwürfe und gespeicherte Tabs bleiben separat.")
-        }},confirmButton={TextButton(close) {Text("Fertig")}})
+            Button(close,Modifier.fillMaxWidth().heightIn(min=48.dp)) {Text("Fertig")}
+    }
 }
 
 /** Only configuration and main-frame transport evidence, never cookie values. */
