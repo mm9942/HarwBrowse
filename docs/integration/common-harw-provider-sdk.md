@@ -175,3 +175,12 @@ host suite had six native-loader failures (388 tests); a subsequent monolithic
 run timed out after 360 seconds. Fresh isolated processes passed 9 tests for ABI,
 chrome and credential settings, 1 chat-panel test, and 8 entry tests. These
 are targeted host regressions, not a complete integrated or on-device pass.
+
+Integrated host regression partition: all 76 compiled test classes were run
+in fresh serial JVM invocations (68 classes / 365 tests, 3 classes / 6 tests,
+and 5 previously isolated classes / 18 tests; total 389 passed, zero failures).
+The single monolithic process still has a documented timeout. All four real
+synthetic Chromium fixtures passed; the flow and inventory fixtures now count
+requests and assert zero additional origin requests during capture, check,
+apply, undo and stale validation after the original page has loaded. The tests
+use intercepted fictional origins, not real provider or physical-device access.

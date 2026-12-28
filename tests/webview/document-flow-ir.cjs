@@ -8,7 +8,8 @@ const url='https://fiction.example/story',key='fixture-flow';
 const html='<!doctype html><meta charset="utf-8"><style>body{margin:0;font:18px sans-serif}main{padding:10px}</style><main><h1>Title</h1><div id="synopsis">First paragraph<br>Second <strong>inline phrase</strong> in prose<br><br>Third paragraph</div><p id="more">Fourth paragraph<br>Fifth paragraph</p><form><div>PRIVATE_FORM<br>NOT_PERMITTED</div></form><div data-private>PRIVATE_SCOPE<br>NOT_PERMITTED</div></main>';
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM,headless:true});
 try{const page=await browser.newPage({viewport:{width:440,height:500}});
-await page.route('**/*',r=>r.fulfill({status:200,contentType:'text/html',body:html}));await page.goto(url);
+const requests=[];page.on('request',req=>requests.push(req.url()));
+await page.route('**/*',r=>r.fulfill({status:200,contentType:'text/html',body:html}));await page.goto(url);await page.waitForLoadState('networkidle');const originBaseline=requests.length;
 const cdp=await page.context().newCDPSession(page);await cdp.send('Page.enable');
 const {frameTree}=await cdp.send('Page.getFrameTree');const {executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:frameTree.frame.id,worldName:'HarwFlow'});
 async function evalWorld(expression){const r=await cdp.send('Runtime.evaluate',{expression,contextId:executionContextId,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
@@ -22,5 +23,5 @@ assert(rows.every(r=>!/PRIVATE|NOT_PERMITTED/.test(r[0])));
 const translated=values.map((_,i)=>'Translated '+(i+1));const brCount=await page.locator('#synopsis br,#more br').count();
 assert.deepEqual(await command('check',values),[key,true]);assert.deepEqual(await command('apply',values,translated),[key,true]);assert.equal(await page.locator('#synopsis br,#more br').count(),brCount);
 assert.equal(await page.locator('#synopsis strong').textContent(),'Translated 4');assert.deepEqual(await command('undo',translated,values),[key,true]);
-assert.equal(await page.locator('#synopsis strong').textContent(),'inline phrase');console.log('PASS line-broken prose, protected inline groups, exact patch and restore, private exclusion');
+assert.equal(await page.locator('#synopsis strong').textContent(),'inline phrase');assert.equal(requests.length,originBaseline,'capture/check/apply/undo must not request the origin');console.log('PASS zero new origin requests; line-broken prose, protected inline groups, exact patch and restore, private exclusion');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exit(1)});

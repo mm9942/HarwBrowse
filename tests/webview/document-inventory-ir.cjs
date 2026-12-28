@@ -12,8 +12,9 @@ const fixture=`<!doctype html><meta charset="utf-8"><style>body{margin:0;font:20
 (async()=>{
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM||'/usr/bin/chromium',headless:true});try{
 const page=await browser.newPage({viewport:{width:440,height:500}});
+const requests=[];page.on('request',req=>requests.push(req.url()));
 await page.route('**/*',r=>r.fulfill({status:200,contentType:'text/html',body:r.request().url()===url?fixture:'<html>FRAME_PRIVATE</html>'}));
-await page.goto(url);const cdp=await page.context().newCDPSession(page);await cdp.send('Page.enable');const {frameTree}=await cdp.send('Page.getFrameTree');const {executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:frameTree.frame.id,worldName:'HarwDocumentFixture'});
+await page.goto(url);await page.waitForLoadState('networkidle');const originBaseline=requests.length;const cdp=await page.context().newCDPSession(page);await cdp.send('Page.enable');const {frameTree}=await cdp.send('Page.getFrameTree');const {executionContextId}=await cdp.send('Page.createIsolatedWorld',{frameId:frameTree.frame.id,worldName:'HarwDocumentFixture'});
 async function evalWorld(expression){const r=await cdp.send('Runtime.evaluate',{expression,contextId:executionContextId,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
 await evalWorld(`globalThis.HarwArticleSignal={postMessage(){}};${bootstrap.replace('__NAV_DATA__',Buffer.from(JSON.stringify([url,key])).toString('base64'))}`);
 const command=(op,arg,after=null)=>evalWorld(`globalThis.__harwWorldV1(${JSON.stringify([key,op,url,arg,after])})`).then(JSON.parse);
@@ -39,8 +40,8 @@ assert.deepEqual(await command('check',original),[key,true]);
 assert.deepEqual(await command('apply',original,translated),[key,true]);
 assert.equal(await page.evaluate(()=>scrollY),scrollBefore);assert.deepEqual(await page.locator('a').evaluateAll(a=>a.map(x=>x.getAttribute('href'))),links);
 assert.deepEqual(await command('undo',translated,original),[key,true]);assert.equal(await page.locator('main > p').nth(79).textContent(),'文章の段落 80');
-console.log('PASS one document inventory (87 slots), one exact patch, undo, private exclusion, no automatic scroll or changed links; tolerated user scroll, cosmetic/layout and unrelated carousel changes');
-await page.reload();const freshTree=await cdp.send('Page.getFrameTree');const fresh=await cdp.send('Page.createIsolatedWorld',{frameId:freshTree.frameTree.frame.id,worldName:'HarwDocumentStale'});
+assert.equal(requests.length,originBaseline,'capture/check/apply/undo must not request the origin');console.log('PASS zero new origin requests; one document inventory (87 slots), one exact patch, undo, private exclusion, no automatic scroll or changed links; tolerated user scroll, cosmetic/layout and unrelated carousel changes');
+await page.reload();await page.waitForLoadState('networkidle');const freshBaseline=requests.length;const freshTree=await cdp.send('Page.getFrameTree');const fresh=await cdp.send('Page.createIsolatedWorld',{frameId:freshTree.frameTree.frame.id,worldName:'HarwDocumentStale'});
 async function freshEval(expression){const r=await cdp.send('Runtime.evaluate',{expression,contextId:fresh.executionContextId,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
 await freshEval(`globalThis.HarwArticleSignal={postMessage(){}};${bootstrap.replace('__NAV_DATA__',Buffer.from(JSON.stringify([url,key])).toString('base64'))}`);
 const freshCommand=(op,arg,after=null)=>freshEval(`globalThis.__harwWorldV1(${JSON.stringify([key,op,url,arg,after])})`).then(JSON.parse);
@@ -57,5 +58,5 @@ assert.deepEqual(await freshCommand('check',originals),[key,true]);
 // CharacterData/structural changes still revoke, including after scrolling.
 await page.locator('main > p').nth(79).evaluate(x=>{x.textContent='Changed after document consent'});
 assert.deepEqual(await freshCommand('check',originals),[key,false]);assert.deepEqual(await freshCommand('apply',originals,originals.map(()=> 'Wrong')),[key,false]);
-console.log('PASS stale offscreen source prevents whole-document patch');
+assert.equal(requests.length,freshBaseline,'stale validation must not request the origin');console.log('PASS zero new origin requests; stale offscreen source prevents whole-document patch');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exit(1)});
