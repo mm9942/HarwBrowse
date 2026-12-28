@@ -96,6 +96,19 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     var permission by mutableStateOf<ArticleApproval?>(null)
         private set
     var sheet by mutableStateOf(false)
+    private var autoOffered:EngineSlot?=null
+    private var autoPending:EngineSlot?=null
+    fun requestAutoTranslation():Boolean {
+        if(autoOffered===slot||sheet||article!=null||!pagePrepared||!currentArticle(address)||
+            !ArticleApproval.foregroundEligibleUrl(address,origin))return false
+        autoOffered=slot;autoPending=slot;sheet=true
+        return true
+    }
+    fun takeAutoTranslation():Boolean {
+        val pending=autoPending
+        autoPending=null
+        return pending===slot&&sheet
+    }
     // Only a finished touch-scroll can request another viewport. Text reflow,
     // renderer scripts and programmatic scroll callbacks never issue a request.
     var viewportGesture by mutableStateOf(0L)
@@ -331,6 +344,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         val grant=permission;permission=null
         val owner=paired;pairedRunning=false;paired=null
         sheet=false
+        autoPending=null
         runCatching {localAccess.dismiss()}
         runCatching {plan?.close()}
         runCatching {grant?.revoke()}
@@ -943,6 +957,7 @@ class MainActivity : ComponentActivity() {
         val webData=remember { WebData() }
         val session=chatSession
         val defaults=remember(options) {DirectDefaults(options)}
+        val siteAuto=remember {SiteAutoTranslation()}
         // This free local open-source distribution uses its own registrations.
         // No sign-in or network request is started until the user chooses Connect.
         val plan=remember {ChatGptProvider.eligibleLocalApp(applicationContext)}
@@ -1012,6 +1027,15 @@ class MainActivity : ComponentActivity() {
         var dataOpen by remember {mutableStateOf(false)}
         var siteVisit by remember {mutableStateOf<Pair<Tab,EngineSlot>?>(null)}
         val home=!tab.demo && tab.address.isEmpty()
+        // Observe the actual committed navigation/isolated channel. No page
+        // fetching, no background tab processing, no retry after a dismissal.
+        LaunchedEffect(tab,tab.slot,tab.ready,tab.pagePrepared,tab.origin,defaults.target,
+            siteAuto.wants(tab.origin,defaults.target),defaults.useHarwProvider,chat,page,settings,dataOpen,finding,dock) {
+            if(defaults.useHarwProvider && siteAuto.wants(tab.origin,defaults.target) && !home && !chat &&
+                page.isEmpty()&&!settings&&!dataOpen&&!finding&&dock in setOf(Dock.Idle,Dock.Expanded)&&hasWindowFocus()) {
+                tab.requestAutoTranslation()
+            }
+        }
         val rows=tabs.mapIndexed { i,item ->
             TabRow(item.id,item.origin,if(item.isPrivate)"Privat · "+item.title.ifBlank{"Tab ${i+1}"} else item.title,i,item.selected,item.visits,item.pinned,item.category,item.topic,item.workLabel,item.isPrivate)
         }
@@ -1585,7 +1609,7 @@ class MainActivity : ComponentActivity() {
                             Box(Modifier.align(Alignment.BottomCenter)) { PageFind(tab) {finding=false} }
                         }
                         if(!chat && tab.sheet) key(tab.id,tab.slot) {
-                            ArticleSheet(tab,defaults,session,account,plan,selected={candidate ->
+                            ArticleSheet(tab,defaults,session,account,plan,siteAuto=siteAuto,selected={candidate ->
                                 tab===candidate && !chat && page.isEmpty() && !dataOpen && !settings && hasWindowFocus()
                             }) {
                                 tab.sheet=false

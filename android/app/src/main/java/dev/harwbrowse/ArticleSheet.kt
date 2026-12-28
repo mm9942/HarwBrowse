@@ -39,7 +39,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
 // consent fence. The page remains in the layout throughout read, apply and undo.
 @Composable internal fun BoxScope.ArticleSheet(
     tab:Tab, defaults:DirectDefaults, session:Session, account:TranslationAccount, provider:ChatGptProvider,
-    selected:(Tab)->Boolean={false}, settings:()->Unit
+    siteAuto:SiteAutoTranslation?=null, selected:(Tab)->Boolean={false}, settings:()->Unit
 ) {
     val url=remember {tab.address}
     val slot=remember {tab.slot}
@@ -76,6 +76,9 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     var localLoading by remember {mutableStateOf(true)}
     var localRuntimeReady by remember {mutableStateOf(false)}
     var requestedLocal by remember {mutableStateOf<HarwPageChoice?>(null)}
+    val autoRequested=remember(tab,slot){tab.takeAutoTranslation()}
+    var automatic by remember {mutableStateOf(false)}
+    var enableAuto by remember(origin,target) {mutableStateOf(false)}
     LaunchedEffect(tab,slot) {
         localRuntimeReady=HarwPageProvider.runtimeAvailable()
         localChoice=try {if(localRuntimeReady)HarwPageProvider.selected(tab.view.context.applicationContext) else null}
@@ -89,6 +92,14 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         (choice.provider=="chatgpt-plan"&&externalStatus.canTranslate&&externalStatus.accountRef==choice.accountRef&&
             externalAccount!=null&&externalAccount.accountRef==choice.accountRef&&externalAccount.eligible(android.os.SystemClock.elapsedRealtime())&&
             externalStatus.models.any{it.slug==choice.model})
+    LaunchedEffect(autoRequested,localLoading,localChoice,localMode,tab.pagePrepared) {
+        val choice=localChoice
+        if(autoRequested&&localMode&&!localLoading&&choice!=null&&available(choice)&&
+            siteAuto?.matches(origin,target,choice)==true&&selected(tab)&&tab.slot===slot&&
+            tab.currentArticle(url)&&tab.pagePrepared&&tab.article==null) {
+            automatic=true;requestedLocal=choice
+        }
+    }
     val inProgress=running!=null
     fun stop() {
         dropTerms()
@@ -128,7 +139,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         return
     }
     requestedLocal?.let { choice ->
-        HarwLocalPagePanel(tab,choice,target,::hide,provider)
+        HarwLocalPagePanel(tab,choice,target,::hide,provider,siteAuto,automatic,enableAuto)
         return
     }
     val reviewedChoice=requested
@@ -142,7 +153,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             val native=localChoice?.takeIf(::available) ?: return
             if(bridge==null && !inProgress && tab.pagePrepared && tab.slot===slot && tab.address==url &&
                 tab.currentArticle(url) && ArticleApproval.foregroundEligibleUrl(url,origin)) {
-                dropTerms(); requestedLocal=native
+                dropTerms(); automatic=false; requestedLocal=native
             }
             return
         }
@@ -332,6 +343,17 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                         android.widget.Toast.makeText(tab.view.context,"Seite konnte nicht erneut geöffnet werden.",android.widget.Toast.LENGTH_LONG).show()
                 },Modifier.fillMaxWidth()) {Text("Seite für Übersetzung neu öffnen")}
                 Text("Ein erneutes Öffnen verwirft eventuell Seiteneingaben. Es sendet keine Übersetzungsanfrage.",style=MaterialTheme.typography.bodySmall)
+            }
+            if(localMode&&siteAuto!=null&&tab.permission==null&&tab.paired==null) {
+                Row(Modifier.fillMaxWidth().padding(end=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Diese Website immer übersetzen",style=MaterialTheme.typography.titleSmall)
+                        Text("Aktuelle App-Sitzung · nur geöffnete Seiten",style=MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked=enableAuto||localChoice?.let{siteAuto.matches(origin,target,it)}==true,
+                        enabled=siteAuto.enabled(origin)||(unavailable==null&&bridge==null&&!inProgress),
+                        onCheckedChange={checked->enableAuto=checked;if(!checked)siteAuto.disable(origin)})
+                }
             }
             localMenu?.invoke()
         }) else ({

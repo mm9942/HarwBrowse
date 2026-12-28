@@ -202,7 +202,7 @@ internal class HarwLocalPagePlan private constructor(
     }
 }
 
-@Composable internal fun BoxScope.HarwLocalPagePanel(tab:Tab,choice:HarwPageChoice,target:Target,dismiss:()->Unit,externalOwner:ChatGptProvider?=null) {
+@Composable internal fun BoxScope.HarwLocalPagePanel(tab:Tab,choice:HarwPageChoice,target:Target,dismiss:()->Unit,externalOwner:ChatGptProvider?=null,siteAuto:SiteAutoTranslation?=null,automatic:Boolean=false,enableAutoInitially:Boolean=false) {
     var top by remember {mutableStateOf(-1)}
     var run by remember {mutableStateOf<HarwLocalPagePlan?>(null)}
     var task by remember {mutableStateOf<Job?>(null)}
@@ -212,12 +212,38 @@ internal class HarwLocalPagePlan private constructor(
     val active=run
     val shown=active?.preview
     var attempted by remember {mutableStateOf(false)}
+    var autoDispatched by remember {mutableStateOf(false)}
+    var enableAuto by remember {mutableStateOf(enableAutoInitially)}
     var showDetails by remember {mutableStateOf(false)}
     var progress by remember(active){mutableStateOf<DocumentRunProgress?>(null)}
     LaunchedEffect(active,task) {
         while(active!=null && task!=null) {
             progress=active.progress()
             delay(250)
+        }
+    }
+    fun dispatch(owner:HarwLocalPagePlan,frame:RenderIr) {
+        if(task!=null||run!==owner||owner.preview!==frame)return
+        task=scope.launch {
+            try {
+                status="Übersetzung läuft …"
+                val complete=owner.confirm(frame)
+                if(!complete) android.widget.Toast.makeText(tab.view.context,
+                    "Seite teilweise übersetzt · Inventarlimit erreicht",android.widget.Toast.LENGTH_LONG).show()
+                run=null;dismiss()
+            } catch(e:CancellationException) {throw e}
+            catch(_:Exception) {
+                tab.cancelPlan(owner);run=null
+                status="Übersetzung konnte nicht bestätigt werden."
+            } finally {task=null}
+        }
+    }
+    LaunchedEffect(automatic,active,shown,task) {
+        if(automatic&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0) {
+            autoDispatched=true
+            val reviewed=active.review
+            if(reviewed!=null&&active.current()==active.grant&&siteAuto?.reserve(tab.origin,target,tab.slot,reviewed)==true)
+                dispatch(active,shown)
         }
     }
     fun close() {
@@ -297,21 +323,24 @@ internal class HarwLocalPagePlan private constructor(
                     }
                 }
             }
-            if(task==null && shown!=null && active!=null) Button(onClick={
-                task=scope.launch {
-                    try {
-                        status="Übersetzung läuft …"
-                        val complete=active.confirm(shown)
-                        if(!complete) android.widget.Toast.makeText(tab.view.context,
-                            "Seite teilweise übersetzt · Inventarlimit erreicht",android.widget.Toast.LENGTH_LONG).show()
-                        run=null;dismiss()
-                    } catch(e:CancellationException) {throw e}
-                    catch(_:Exception) {
-                        tab.cancelPlan(active);run=null
-                        status="Übersetzung konnte nicht bestätigt werden."
-                    } finally {task=null}
+            if(task==null && shown!=null && active!=null) {
+                if(siteAuto!=null) {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Diese Website immer übersetzen",style=MaterialTheme.typography.titleSmall)
+                            Text("Nur in dieser App-Sitzung, mit diesem Anbieter und dieser Sprache. Bis zu 32 weitere Modellanfragen; Kosten möglich.",style=MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked=enableAuto||siteAuto.matches(tab.origin,target,choice),onCheckedChange={checked->
+                            enableAuto=checked
+                            if(!checked)siteAuto.disable(tab.origin)
+                        })
+                    }
                 }
-            },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {Text("Ganze Seite übersetzen")}
+                Button(onClick={
+                    if(enableAuto)active.review?.let {siteAuto?.enable(tab.origin,target,it)}
+                    dispatch(active,shown)
+                },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0) {Text("Ganze Seite übersetzen")}
+            }
             TextButton(::close) {Text(if(task==null)"Schließen" else "Anhalten")}
         }
     }
