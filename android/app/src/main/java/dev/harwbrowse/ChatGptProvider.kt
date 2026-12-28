@@ -353,7 +353,7 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
      * The browser never lends credentials to the compiler, renderer or model.
      * An interrupted/uncertain transmission is never automatically repeated. */
     suspend fun externalResponse(lease:ExternalLease,input:String,instruction:String,outputLimit:Int,
-                                 nativeCurrent:()->Boolean):CompletedPlanText=withContext(Dispatchers.IO) {
+                                 documentCount:Int?=null,nativeCurrent:()->Boolean):CompletedPlanText=withContext(Dispatchers.IO) {
         val context=checkNotNull(app)
         check(input.isNotBlank()&&input.encodeToByteArray().size<=192*1024&&
             instruction.length in 1..4096 && outputLimit in 1..65536)
@@ -377,9 +377,7 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
                 account.expiry==currentState.expires &&
                 MessageDigest.isEqual(checkNotNull(currentState.catalogPin),catalogPin(account)))
             check(activeExternalAbort.compareAndSet(null,abort))
-            val body=JSONObject().put("model",lease.model).put("stream",true).put("store",false)
-                .put("instructions",instruction)
-                .put("input",JSONArray().put(JSONObject().put("role","user").put("content",input))).toString()
+            val body=externalPlanRequest(lease.model,input,instruction,documentCount).toString()
             check(!body.contains(account.access)&&!body.contains(account.refresh)&&!body.contains(account.identity))
             val result=suspendCancellableCoroutine<CompletedPlanText>{continuation->
                 continuation.invokeOnCancellation{abort()}

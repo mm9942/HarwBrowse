@@ -27,10 +27,23 @@ internal object BrowserExitDiagnostics {
             .putLong("rendererAt",System.currentTimeMillis()).putBoolean("rendererCrash",crashed)
             .putInt("rendererPriority",priority).apply()}
     }
-    fun noteTranslationFault(context:Context,fault:TranslationDispatchFault) {
-        runCatching {context.getSharedPreferences(STORE,Context.MODE_PRIVATE).edit()
-            .putLong("translationFaultAt",System.currentTimeMillis())
-            .putString("translationFault",fault.name).apply()}
+    fun noteTranslationFault(context:Context,fault:TranslationDispatchFault,detail:TranslationDispatchException?=null) {
+        runCatching {
+            val editor=context.getSharedPreferences(STORE,Context.MODE_PRIVATE).edit()
+                .putLong("translationFaultAt",System.currentTimeMillis()).putString("translationFault",fault.name)
+                .remove("translationBatch").remove("translationRequests").remove("translationHttpStatus").remove("translationRequestId")
+                .remove("translationReportedTokens").remove("translationApprovedTokens").remove("translationReasoningTokens")
+            val batch=detail?.batch;val requests=detail?.requests
+            if(batch!=null&&requests!=null&&batch in 1..requests&&requests<=128)editor.putInt("translationBatch",batch).putInt("translationRequests",requests)
+            detail?.httpStatus?.takeIf{it in 100..599}?.let{editor.putInt("translationHttpStatus",it)}
+            dev.harwbrowse.siwc.safePlanRequestId(detail?.requestId)?.let{editor.putString("translationRequestId",it)}
+            val reported=detail?.reportedTokens;val approved=detail?.approvedTokens;val hidden=detail?.reasoningTokens
+            if(reported!=null&&reported>0&&approved!=null&&approved in 1..65536){
+                editor.putLong("translationReportedTokens",reported).putLong("translationApprovedTokens",approved)
+                if(hidden!=null&&hidden in 0..reported)editor.putLong("translationReasoningTokens",hidden)
+            }
+            editor.apply()
+        }
     }
     fun reason(value:Int):String=when(value) {
         ApplicationExitInfo.REASON_CRASH->"Java/Kotlin-Absturz"
@@ -56,7 +69,20 @@ internal object BrowserExitDiagnostics {
             " · Priorität ${prefs.getInt("rendererPriority",0)}")
         val translation=prefs.getLong("translationFaultAt",0)
         val fault=TranslationDispatchFault.entries.firstOrNull {it.name==prefs.getString("translationFault",null)}
-        if(translation>0 && fault!=null)appendLine("Letzte Modellphase: ${date(translation)} · ${fault.name} · ${fault.message}")
+        if(translation>0 && fault!=null){
+            appendLine("Letzte Modellphase: ${date(translation)} · ${fault.name} · ${fault.message}")
+            val batch=prefs.getInt("translationBatch",0);val requests=prefs.getInt("translationRequests",0)
+            if(batch in 1..requests&&requests<=128)appendLine("Modellanfrage: $batch/$requests")
+            val http=prefs.getInt("translationHttpStatus",0)
+            if(http in 100..599)appendLine("Anbieter: HTTP $http")
+            dev.harwbrowse.siwc.safePlanRequestId(prefs.getString("translationRequestId",null))?.let{appendLine("Anfrage-ID: $it")}
+            val reported=prefs.getLong("translationReportedTokens",0);val approved=prefs.getLong("translationApprovedTokens",0)
+            val hidden=prefs.getLong("translationReasoningTokens",-1)
+            if(reported>0&&approved in 1..65536){
+                appendLine("Modellausgabe: $reported/$approved Tokens")
+                if(hidden in 0..reported)appendLine("Reasoning-Tokens: $hidden")
+            }
+        }
         if(Build.VERSION.SDK_INT<30)appendLine("Android-Prozessdiagnose erst ab API 30 verfügbar.")
         else {
             val exits=runCatching {context.getSystemService(ActivityManager::class.java)

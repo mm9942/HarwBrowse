@@ -6,6 +6,9 @@ import dev.harwbrowse.ChatGptPhase
 import dev.harwbrowse.ChatGptProvider
 import dev.harwbrowse.Outcome
 import dev.harwbrowse.Usage
+import dev.harwbrowse.TranslationDispatchFault
+import java.net.SocketTimeoutException
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import dev.harwbrowse.translation.Literal
@@ -171,9 +174,10 @@ internal class PlanPageApproval private constructor(
 // Fixed public Responses route. No cookies, redirects, fallback, previous response,
 // tools, account metadata, source URL, DOM identifiers or automatic retries.
 internal fun postPlanResponse(bearer: String, bytes: ByteArray,
-                 track: (HttpsURLConnection?) -> Unit, live: () -> Unit, admit: () -> Unit): String {
+                 track: (HttpsURLConnection?) -> Unit, live: () -> Unit, admit: () -> Unit): PlanSseStream {
     check(CookieHandler.getDefault() == null)
     val conn = URI.create("$SiwcResource/responses").toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
+    var requestId:String?=null
     try {
         track(conn)
         conn.instanceFollowRedirects = false
@@ -190,74 +194,31 @@ internal fun postPlanResponse(bearer: String, bytes: ByteArray,
         conn.outputStream.use { out -> admit(); out.write(bytes) }
         live()
         val code = conn.responseCode
-        if (code == 401 || code == 403) throw PlanUnauthorized()
-        check(code == 200 && conn.contentType.orEmpty().substringBefore(';').trim() == "text/event-stream")
-        return conn.inputStream.use { input ->
-            val out = ByteArrayOutputStream()
-            val block = ByteArray(8192)
-            val deadline = SystemClock.elapsedRealtime() + 90_000L
-            while (true) {
-                live()
-                val n = input.read(block)
-                if (n < 0) break
-                check(SystemClock.elapsedRealtime() < deadline && out.size() + n <= 1_048_576)
-                out.write(block, 0, n)
-            }
-            out.toByteArray().decodeToString(throwOnInvalidSequence = true)
+        requestId=safePlanRequestId(conn.getHeaderField("x-request-id"))
+        if(code!=200){
+            // Some direct-admission errors are {detail: ...}, some are structured
+            // Responses errors. Inspect only a bounded body, then discard it.
+            val errorBody=runCatching{conn.errorStream?.use{input->
+                val out=ByteArrayOutputStream();val block=ByteArray(4096)
+                while(out.size()<=16*1024){val n=input.read(block);if(n<0)break;if(out.size()+n>16*1024)return@use null;out.write(block,0,n)}
+                out.toByteArray().decodeToString(throwOnInvalidSequence=true)
+            }}.getOrNull()
+            throw PlanResponseFailure(planHttpFault(code,errorBody),code,requestId)
         }
-    } finally {
+        if(!conn.contentType.orEmpty().substringBefore(';').trim().equals("text/event-stream",ignoreCase=true))
+            throw PlanResponseFailure(TranslationDispatchFault.StreamProtocol,code,requestId)
+        return conn.inputStream.use { input ->
+            val deadline=SystemClock.elapsedRealtime()+90_000L
+            PlanSseStream(readPlanSse(input){live();if(SystemClock.elapsedRealtime()>=deadline)throw PlanResponseFailure(TranslationDispatchFault.Timeout)},requestId)
+        }
+    } catch(e:PlanResponseFailure){throw e.withRequestId(requestId)}
+    catch(_:SocketTimeoutException){throw PlanResponseFailure(TranslationDispatchFault.Timeout,requestId=requestId)}
+    catch(_:IOException){throw PlanResponseFailure(TranslationDispatchFault.RequestFailed,requestId=requestId)}
+    finally {
         track(null)
         bytes.fill(0)
         conn.disconnect()
     }
-}
-
-// Deltas cannot modify the page. Require one completed answer and a bijection of local aliases.
-internal data class CompletedPlanText(val text:String,val outputTokens:Long)
-internal fun completedPlanText(stream:String,model:String,limit:Long):CompletedPlanText {
-    var output: String? = null
-    var tokens = 0L
-    var started: String? = null
-    val data = mutableListOf<String>()
-    for (line in stream.lineSequence()) {
-        if (line.startsWith("data:")) data.add(line.drop(5).trimStart())
-        if (line.isNotEmpty() || data.isEmpty()) continue
-        val raw = data.joinToString("\n")
-        data.clear()
-        if (raw == "[DONE]") { check(output != null); continue }
-        check(output == null)
-        val event = strictObject(raw)
-        when (event.get("type") as String) {
-            "error", "response.failed", "response.cancelled", "response.incomplete",
-            "response.refusal.delta", "response.refusal.done" -> throw SiwcFailure()
-            "response.created" -> {
-                check(started == null)
-                started = event.getJSONObject("response").get("id") as String
-            }
-            "response.completed" -> {
-                val root = event.getJSONObject("response")
-                val id = root.get("id") as String
-                require(id.isNotBlank() && (started == null || started == id))
-                require(root.opt("status") == "completed" && root.opt("model") == model && root.isNull("error"))
-                val usage=root.getJSONObject("usage").get("output_tokens") as Number
-                tokens=usage.toLong()
-                require(usage.toDouble()==tokens.toDouble() && tokens in 1L..limit)
-                val items = root.getJSONArray("output")
-                for (i in 0 until items.length()) {
-                    val item = items.getJSONObject(i)
-                    if (item.opt("type") == "reasoning") continue
-                    require(output == null && item.opt("type") == "message" && item.opt("role") == "assistant")
-                    require(item.opt("status") == "completed")
-                    val content = item.getJSONArray("content")
-                    require(content.length() == 1 && content.getJSONObject(0).opt("type") == "output_text")
-                    output = content.getJSONObject(0).get("text") as String
-                }
-                check(output != null)
-            }
-        }
-    }
-    check(data.isEmpty())
-    return CompletedPlanText(checkNotNull(output),tokens)
 }
 
 internal fun completedPlan(stream:String,model:String,rows:List<Literal>,limit:Long):List<Literal> {
@@ -269,3 +230,6 @@ internal fun completedPlan(stream:String,model:String,rows:List<Literal>,limit:L
         Literal(it.id, text)
     }
 }
+
+internal fun completedPlan(stream:PlanSseStream,model:String,rows:List<Literal>,limit:Long):List<Literal> =
+    try{completedPlan(stream.text,model,rows,limit)}catch(e:PlanResponseFailure){throw e.withRequestId(stream.requestId)}

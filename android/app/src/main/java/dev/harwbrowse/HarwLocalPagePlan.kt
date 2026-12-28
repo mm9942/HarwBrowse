@@ -123,6 +123,7 @@ internal class HarwLocalPagePlan private constructor(
     private var restoredOnly=false
     private var stage=DocumentRunStage.Capture
     private var dispatchFault:TranslationDispatchFault?=null
+    private var dispatchDescription:String?=null
     private var permit:HarwDocumentPermit?=null
     var preview by mutableStateOf<RenderIr?>(null)
         private set
@@ -143,7 +144,7 @@ internal class HarwLocalPagePlan private constructor(
             DocumentRunStage.Capture->"Die geladenen Textgruppen konnten nicht sicher erfasst werden."
             DocumentRunStage.Prepare->"Modellzuordnung, Verbindung oder IR-Budget konnte nicht bestätigt werden."
             DocumentRunStage.Review->"Die geprüften Textgruppen sind nicht mehr unverändert freigegeben."
-            DocumentRunStage.Dispatch->(dispatchFault?:TranslationDispatchFault.Unknown).message+" Bereits gesendete Anfragen können Kosten verursachen."
+            DocumentRunStage.Dispatch->(dispatchDescription?:(dispatchFault?:TranslationDispatchFault.Unknown).message)+" Bereits gesendete Anfragen können Kosten verursachen."
             DocumentRunStage.Validate->"Die Seite oder Modellfreigabe konnte vor der Anwendung nicht bestätigt werden."
             DocumentRunStage.Apply->"Der Renderer konnte den vollständigen IR-Patch nicht bestätigen."
             DocumentRunStage.Complete->"Die Freigabe für weitere Verarbeitung ist beendet."
@@ -253,7 +254,9 @@ internal class HarwLocalPagePlan private constructor(
             if(stage==DocumentRunStage.Dispatch) {
                 val fault=(e as? TranslationDispatchException)?.fault?:TranslationDispatchFault.Unknown
                 dispatchFault=fault
-                if(!tab.isPrivate)BrowserExitDiagnostics.noteTranslationFault(tab.view.context,fault)
+                val detailed=e as? TranslationDispatchException
+                dispatchDescription=detailed?.description
+                if(!tab.isPrivate)BrowserExitDiagnostics.noteTranslationFault(tab.view.context,fault,detailed)
             }
             throw e
         } finally {releasePermit(cancel=false)}
@@ -290,7 +293,12 @@ internal class HarwLocalPagePlan private constructor(
                     "Seite teilweise übersetzt · Inventarlimit erreicht",android.widget.Toast.LENGTH_LONG).show()
                 run=null;dismiss()
             } catch(e:CancellationException) {throw e}
-            catch(_:Exception) {
+            catch(e:Exception) {
+                // An uncertain or rejected provider request must not leave a
+                // session auto-rule armed for the next document.
+                siteAuto?.pauseForReview(tab.origin)
+                if((e as? TranslationDispatchException)?.fault in setOf(TranslationDispatchFault.PlanUsageLimit,TranslationDispatchFault.PlanUnavailable,
+                    TranslationDispatchFault.PlanAuth,TranslationDispatchFault.PlanPolicy,TranslationDispatchFault.PlanNotEligible))siteAuto?.pauseProvider(choice)
                 tab.cancelPlan(owner);run=null
                 status="Übersetzung konnte nicht bestätigt werden."
             } finally {task=null}

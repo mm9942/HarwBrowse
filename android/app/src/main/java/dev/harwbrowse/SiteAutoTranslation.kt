@@ -58,6 +58,13 @@ internal class SiteAutoTranslation(restorationPending:Boolean=false) {
         (prefers(origin,target)&&origin !in rules&&reviewOffered[origin]!=true)
     fun noteReviewOffered(origin:String){if(origin in preferences)reviewOffered[origin]=true}
     fun pauseForReview(origin:String){rules.remove(origin);noteReviewOffered(origin)}
+    /** A provider/account rejection suspends, but never erases, all matching
+     * session auto-grants. A new explicit review is required to re-arm them. */
+    fun pauseProvider(choice:HarwPageChoice){
+        val account=choice.accountRef?:return
+        val affected=rules.filterValues{it.choice.provider==choice.provider&&it.choice.accountRef==account}.keys.toList()
+        affected.forEach(::pauseForReview)
+    }
     fun matches(origin:String,target:Target,choice:HarwPageChoice)=
         remaining>0&&rules[origin]?.let{it.target==target&&it.choice==choice}==true
     fun enable(origin:String,target:Target,review:HarwDocumentReview):Boolean {

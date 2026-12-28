@@ -73,4 +73,15 @@ class SiteAutoTranslationTest {
         check(!policy.reserve(origin,Target.Deutsch,slot.copy(epoch=100),review))
         check(!policy.offer(origin,Target.Deutsch))
     }
+    @Test fun providerRejectionPausesMatchingAccountAcrossSitesWithoutErasingPreferences(){
+        val policy=SiteAutoTranslation();val other="https://kakuyomu.jp";val independent="https://example.org"
+        check(policy.enable(origin,Target.Deutsch,review))
+        check(policy.enable(other,Target.English,review.copy(choice=choice.copy(model="model-b"))))
+        check(policy.enable(independent,Target.Deutsch,review.copy(choice=choice.copy(accountRef="other-account"))))
+        policy.pauseProvider(choice)
+        check(!policy.wants(origin,Target.Deutsch)&&!policy.wants(other,Target.English))
+        check(policy.prefers(origin,Target.Deutsch)&&policy.prefers(other,Target.English))
+        check(policy.wants(independent,Target.Deutsch))
+        check(!policy.reserve(origin,Target.Deutsch,slot,review))
+    }
 }

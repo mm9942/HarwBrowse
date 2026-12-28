@@ -122,20 +122,18 @@ internal object HarwPageProvider {
                 override suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String>{
                     check(fresh==ir)
                     val frozen=frame(fresh)
-                    for(index in 0 until review.requests) {
-                        check(verify()&&owner.externalLive(lease))
-                        val batch=native.takeConfirmedBatch(frozen,index.toUInt())
-                        // No source URL, renderer ID, credentials or other input
-                        // is passed to the account: only the shared IR payload.
-                        val answer=owner.externalResponse(lease,batch.inputJson,batch.instruction,batch.outputLimit.toInt()){
-                            native.isCurrent(frozen)
-                        }
-                        check(verify()&&owner.externalLive(lease))
-                        try {native.acceptBatch(frozen,index.toUInt(),answer.text,answer.outputTokens.toULong())}
-                        catch(e:MobileException.Internal) {throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
-                    }
+                    dispatchExternalDocumentBatches(review.requests,verify,{owner.externalLive(lease)},
+                        take={index->try{native.takeConfirmedBatch(frozen,index.toUInt())}
+                            catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}},
+                        request={batch->
+                            // Only the shared IR payload, never source URL or credentials.
+                            owner.externalResponse(lease,batch.inputJson,batch.instruction,batch.outputLimit.toInt(),batch.count.toInt()){
+                                native.isCurrent(frozen)
+                            }
+                        },accept={index,answer->try{native.acceptBatch(frozen,index.toUInt(),answer.text,answer.outputTokens.toULong())}
+                            catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}})
                     check(verify()&&owner.externalLive(lease))
-                    val patches=native.finishConfirmed(frozen)
+                    val patches=try{native.finishConfirmed(frozen)}catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
                     check(patches.size==ir.slots.size&&patches.zip(ir.slots).all{(result,slot)->
                         result.id==slot.id.toULong()&&result.group==slot.group.toULong()&&result.role==role(slot.semantic)})
                     return patches.map{it.value}
