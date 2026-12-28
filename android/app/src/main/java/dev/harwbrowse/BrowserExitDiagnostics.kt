@@ -27,6 +27,11 @@ internal object BrowserExitDiagnostics {
             .putLong("rendererAt",System.currentTimeMillis()).putBoolean("rendererCrash",crashed)
             .putInt("rendererPriority",priority).apply()}
     }
+    fun noteTranslationFault(context:Context,fault:TranslationDispatchFault) {
+        runCatching {context.getSharedPreferences(STORE,Context.MODE_PRIVATE).edit()
+            .putLong("translationFaultAt",System.currentTimeMillis())
+            .putString("translationFault",fault.name).apply()}
+    }
     fun reason(value:Int):String=when(value) {
         ApplicationExitInfo.REASON_CRASH->"Java/Kotlin-Absturz"
         ApplicationExitInfo.REASON_CRASH_NATIVE->"Nativer Absturz"
@@ -49,6 +54,9 @@ internal object BrowserExitDiagnostics {
         if(renderer>0)appendLine("WebView-Renderer: ${date(renderer)} · " +
             (if(prefs.getBoolean("rendererCrash",false))"Absturz" else "vom System beendet") +
             " · Priorität ${prefs.getInt("rendererPriority",0)}")
+        val translation=prefs.getLong("translationFaultAt",0)
+        val fault=TranslationDispatchFault.entries.firstOrNull {it.name==prefs.getString("translationFault",null)}
+        if(translation>0 && fault!=null)appendLine("Letzte Modellphase: ${date(translation)} · ${fault.name} · ${fault.message}")
         if(Build.VERSION.SDK_INT<30)appendLine("Android-Prozessdiagnose erst ab API 30 verfügbar.")
         else {
             val exits=runCatching {context.getSystemService(ActivityManager::class.java)

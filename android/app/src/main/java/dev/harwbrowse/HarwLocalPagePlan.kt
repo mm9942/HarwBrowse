@@ -64,6 +64,7 @@ internal class HarwLocalPagePlan private constructor(
     private var submitted=false
     private var restoredOnly=false
     private var stage=DocumentRunStage.Capture
+    private var dispatchFault:TranslationDispatchFault?=null
     private var permit:HarwDocumentPermit?=null
     var preview by mutableStateOf<RenderIr?>(null)
         private set
@@ -84,7 +85,7 @@ internal class HarwLocalPagePlan private constructor(
             DocumentRunStage.Capture->"Die geladenen Textgruppen konnten nicht sicher erfasst werden."
             DocumentRunStage.Prepare->"Modellzuordnung, Verbindung oder IR-Budget konnte nicht bestätigt werden."
             DocumentRunStage.Review->"Die geprüften Textgruppen sind nicht mehr unverändert freigegeben."
-            DocumentRunStage.Dispatch->"Modellanfrage oder Ergebnisprüfung nicht bestätigt. Bereits gesendete Anfragen können Kosten verursachen."
+            DocumentRunStage.Dispatch->(dispatchFault?:TranslationDispatchFault.Unknown).message+" Bereits gesendete Anfragen können Kosten verursachen."
             DocumentRunStage.Validate->"Die Seite oder Modellfreigabe konnte vor der Anwendung nicht bestätigt werden."
             DocumentRunStage.Apply->"Der Renderer konnte den vollständigen IR-Patch nicht bestätigen."
             DocumentRunStage.Complete->"Die Freigabe für weitere Verarbeitung ist beendet."
@@ -189,6 +190,14 @@ internal class HarwLocalPagePlan private constructor(
             check(transition {bridge.applyDocument(shown,values,it)}==WorldState.Applied)
             restoredOnly=true;stage=DocumentRunStage.Complete
             return !bridge.moreInQueue
+        } catch(e:CancellationException) {throw e}
+        catch(e:Exception) {
+            if(stage==DocumentRunStage.Dispatch) {
+                val fault=(e as? TranslationDispatchException)?.fault?:TranslationDispatchFault.Unknown
+                dispatchFault=fault
+                if(!tab.isPrivate)BrowserExitDiagnostics.noteTranslationFault(tab.view.context,fault)
+            }
+            throw e
         } finally {native.close();permit=null;preview=null}
     }
 }

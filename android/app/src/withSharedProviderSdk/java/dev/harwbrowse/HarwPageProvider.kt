@@ -13,6 +13,7 @@ import dev.harwbrowse.translation.Semantic
 import uniffi.harw_mobile_ffi.LocalPageFrame
 import uniffi.harw_mobile_ffi.LocalPageLiteral
 import uniffi.harw_mobile_ffi.LocalPageRole
+import uniffi.harw_mobile_ffi.MobileException
 
 /** Live WebView projection adapter. Harwness owns the shared Rust IR compiler,
  * provider admission and model dispatch. Renderer IDs remain local. */
@@ -91,7 +92,8 @@ internal object HarwPageProvider {
                 override fun progress()=HarwPageProvider.progress(native.progress())
                 override suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String> {
                     check(fresh==ir && verify())
-                    val patches=native.executeConfirmed(frame(fresh)).patches
+                    val patches=try {native.executeConfirmed(frame(fresh)).patches}
+                    catch(e:MobileException.Internal) {throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
                     check(patches.size==ir.slots.size && patches.zip(ir.slots).all {(result,slot)->
                         result.id==slot.id.toULong() && result.group==slot.group.toULong() && result.role==role(slot.semantic)})
                     return patches.map{it.value}
@@ -129,7 +131,8 @@ internal object HarwPageProvider {
                             native.isCurrent(frozen)
                         }
                         check(verify()&&owner.externalLive(lease))
-                        native.acceptBatch(frozen,index.toUInt(),answer.text,answer.outputTokens.toULong())
+                        try {native.acceptBatch(frozen,index.toUInt(),answer.text,answer.outputTokens.toULong())}
+                        catch(e:MobileException.Internal) {throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
                     }
                     check(verify()&&owner.externalLive(lease))
                     val patches=native.finishConfirmed(frozen)
