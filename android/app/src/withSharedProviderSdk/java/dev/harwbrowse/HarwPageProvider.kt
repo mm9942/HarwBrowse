@@ -153,11 +153,13 @@ internal object HarwPageProvider {
     suspend fun prepareChat(context:Context,prompt:String,choice:HarwPageChoice,owner:ChatGptProvider?):HarwChatPermit? {
         if(!runtimeAvailable())return null
         if(choice.accountRef!=null)return prepareExternalChat(context,prompt,choice,owner)
-        val native=HarwLocalChat.prepare(context,prompt)
+        val native=try{HarwLocalChat.prepare(context,prompt)}
+            catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
         return try {
             object:HarwChatPermit {
                 override val review=HarwChatReview(HarwPageChoice(native.review.provider,native.review.model),native.review.endpoint,native.review.inputBytes.toInt())
-                override suspend fun execute(freshPrompt:String)=native.executeConfirmed(freshPrompt).text
+                override suspend fun execute(freshPrompt:String)=try{native.executeConfirmed(freshPrompt).text}
+                    catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
                 override fun cancel()=native.cancel()
                 override fun close()=native.close()
             }
@@ -170,21 +172,26 @@ internal object HarwPageProvider {
         val lease=owner.externalLease(choice.accountRef,choice.model)?:return null
         val native=try{HarwExternalChat.prepare(context,
             HarwExternalDocumentTranslation.Companion.Choice(choice.provider,choice.accountRef,choice.model),prompt)}
+            catch(e:MobileException.Internal){owner.retireExternal(lease);throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
             catch(e:Throwable){owner.retireExternal(lease);throw e}
         return try{
             val reviewed=native.review
-            check(reviewed.provider==choice.provider&&reviewed.account==choice.accountRef&&reviewed.model==choice.model&&
-                reviewed.inputBytes.toInt()==prompt.encodeToByteArray().size&&owner.externalLive(lease))
+            if(reviewed.provider!=choice.provider||reviewed.account!=choice.accountRef||reviewed.model!=choice.model||
+                reviewed.inputBytes.toInt()!=prompt.encodeToByteArray().size||!owner.externalLive(lease))
+                throw TranslationDispatchException(TranslationDispatchFault.RouteUnavailable)
             object:HarwChatPermit{
                 override val review=HarwChatReview(choice,"ChatGPT · Responses",reviewed.inputBytes.toInt())
                 override suspend fun execute(freshPrompt:String):String{
-                    check(freshPrompt==prompt&&owner.externalLive(lease))
-                    val request=native.takeConfirmed(freshPrompt)
+                    if(freshPrompt!=prompt||!owner.externalLive(lease))
+                        throw TranslationDispatchException(TranslationDispatchFault.RouteUnavailable)
+                    val request=try{native.takeConfirmed(freshPrompt)}
+                        catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
                     val answer=owner.externalResponse(lease,request.prompt,request.instruction,request.outputLimit.toInt()){
                         native.isCurrent(freshPrompt)
                     }
-                    check(owner.externalLive(lease))
-                    return native.finishConfirmed(freshPrompt,answer.text,answer.outputTokens.toULong())
+                    if(!owner.externalLive(lease))throw TranslationDispatchException(TranslationDispatchFault.RouteUnavailable)
+                    return try{native.finishConfirmed(freshPrompt,answer.text,answer.outputTokens.toULong())}
+                        catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
                 }
                 override fun cancel(){owner.retireExternal(lease);native.cancel()}
                 override fun close(){owner.retireExternal(lease);native.close()}

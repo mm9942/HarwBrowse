@@ -20,4 +20,20 @@ class CredentialPreferencePersistenceTest {
         CredentialPreferences.set(context,SiteCredential.AUTOFILL,true)
         assertEquals(CredentialPreferences(true,false),CredentialPreferences.read(context))
     }
+    @Test fun normalCookiePolicyDefaultsOnAndRestoresExplicitDisable() {
+        val context=RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("browser-options",Context.MODE_PRIVATE).edit().clear().commit()
+        val manager=android.webkit.CookieManager.getInstance()
+        manager.setAcceptCookie(false)
+        NormalCookiePersistence.restorePolicy(context)
+        assertTrue(manager.acceptCookie())
+        NormalCookiePersistence.savePolicy(context,false)
+        manager.setAcceptCookie(true)
+        NormalCookiePersistence.restorePolicy(context)
+        assertFalse(manager.acceptCookie())
+        NormalCookiePersistence.savePolicy(context,true)
+        NormalCookiePersistence.restorePolicy(context)
+        assertTrue(manager.acceptCookie())
+    }
+
 }

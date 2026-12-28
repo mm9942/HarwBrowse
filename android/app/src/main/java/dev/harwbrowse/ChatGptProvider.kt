@@ -357,7 +357,7 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
         val context=checkNotNull(app)
         check(input.isNotBlank()&&input.encodeToByteArray().size<=192*1024&&
             instruction.length in 1..4096 && outputLimit in 1..65536)
-        check(lock.tryLock())
+        if(!lock.tryLock())throw PlanResponseFailure(TranslationDispatchFault.RouteUnavailable)
         val stopped=AtomicBoolean(false)
         val socket=AtomicReference<HttpsURLConnection?>()
         val abort:()->Unit={
@@ -369,7 +369,8 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
             val job=currentCoroutineContext().job
             fun admit(){
                 job.ensureActive()
-                check(!stopped.get()&&state===currentState&&externalLive(lease)&&nativeCurrent())
+                if(stopped.get()||state!==currentState||!externalLive(lease)||!nativeCurrent())
+                    throw PlanResponseFailure(TranslationDispatchFault.RouteUnavailable)
             }
             admit()
             val account=checkNotNull(record(context))

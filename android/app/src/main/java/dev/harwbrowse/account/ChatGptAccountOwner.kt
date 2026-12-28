@@ -134,7 +134,11 @@ internal class ChatGptAccountOwner(
         } else {
             // restore() rotates the provider session. Do not call it on every resume.
             val current = provider.status()
-            if (current != last) publish(current)
+            // Only a new foreground transition from a previously verified
+            // live grant may attempt the owner's existing guarded renewal.
+            if(current.phase==ChatGptPhase.EXPIRED&&last?.phase==ChatGptPhase.CONNECTED)
+                runOperation(AccountAction.Check)
+            else if (current != last) publish(current)
         }
     }
 
@@ -238,7 +242,7 @@ internal class ChatGptAccountOwner(
                         val saved=provider.restore()
                         restored = true
                         // Restore the account-bound model list once, without executing a model.
-                        if(saved.phase==ChatGptPhase.CONNECTED && saved.models.isEmpty()) {
+                        if(saved.phase in setOf(ChatGptPhase.CONNECTED,ChatGptPhase.EXPIRED) && saved.models.isEmpty()) {
                             val discovered=provider.loadModels()
                             if(discovered.phase==ChatGptPhase.CONNECTED&&discovered.models.isEmpty())
                                 issue=AccountIssue.DiscoveryFailed

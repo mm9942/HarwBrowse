@@ -14,7 +14,7 @@ internal enum class TranslationDispatchFault(val message:String) {
     OutputBudget("Die Modellantwort überschreitet das freigegebene Ausgabelimit."),
     Admission("Die Modellanfrage wurde nicht bestätigt."),
     ToolReply("Die Modellantwort enthält unzulässige Tool-Aufrufe."),
-    MissingText("Die Modellantwort enthält keinen Übersetzungstext."),
+    MissingText("Die Modellantwort enthält keinen Antworttext."),
     Oversized("Die Modellantwort ist zu groß."),
     SlotCount("Die Anzahl der übersetzten Textbausteine stimmt nicht überein."),
     InvalidLiteral("Mindestens ein übersetzter Textbaustein ist ungültig."),
@@ -25,7 +25,7 @@ internal enum class TranslationDispatchFault(val message:String) {
     PlanUnsupported("ChatGPT unterstützt einen Bestandteil der Modellanfrage nicht."),
     PlanAuth("ChatGPT hat die Konto-Autorisierung nicht akzeptiert. Bitte Konto prüfen."),
     ModelMismatch("Der Anbieter hat nicht das bestätigte Modell geliefert."),
-    ModelRefusal("Das Modell hat die Übersetzung abgelehnt."),
+    ModelRefusal("Das Modell hat die Anfrage abgelehnt."),
     StreamProtocol("Die Antwort des Modells entspricht nicht dem erwarteten Responses-Format."),
     Unknown("Modellanfrage oder Ergebnisprüfung nicht bestätigt.");
 

@@ -206,7 +206,7 @@ internal class CredentialWebView(context:Context,private val profile:PrivateProf
     }
 
     private fun secureSite(requireFocus:Boolean=true): String? {
-        if (!rendererUsable || profile!=null || !isAttachedToWindow || !isShown || requireFocus && !hasWindowFocus() || certificate == null ||
+        if (!rendererUsable || profile!=null || !isAttachedToWindow || !isShown || windowVisibility!=View.VISIBLE || requireFocus && !hasWindowFocus() || certificate == null ||
             settings.blockNetworkLoads || settings.mixedContentMode != WebSettings.MIXED_CONTENT_NEVER_ALLOW)
             return null
         return credentialOrigin(url)
@@ -259,7 +259,11 @@ internal class CredentialWebView(context:Context,private val profile:PrivateProf
             }
         }
         override fun disable(): Boolean {
+            // End the old Android autofill session as well as our origin pin.
+            // A same-origin navigation is still a new document/virtual tree.
+            val wasAutofill=autofillOrigin!=null
             autofillOrigin=null
+            if(wasAutofill)runCatching{context.getSystemService(android.view.autofill.AutofillManager::class.java)?.cancel()}
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             // Navigation/retirement returns the platform setting to NONE.
             if(!webAuthnNeedsReset) return true
