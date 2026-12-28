@@ -235,8 +235,14 @@ internal class ChatGptAccountOwner(
             try {
                 when (action) {
                     AccountAction.Check -> {
-                        provider.restore()
+                        val saved=provider.restore()
                         restored = true
+                        // Restore the account-bound model list once, without executing a model.
+                        if(saved.phase==ChatGptPhase.CONNECTED && saved.models.isEmpty()) {
+                            val discovered=provider.loadModels()
+                            if(discovered.phase==ChatGptPhase.CONNECTED&&discovered.models.isEmpty())
+                                issue=AccountIssue.DiscoveryFailed
+                        }
                     }
                     AccountAction.Discover -> {
                         val result = provider.loadModels()

@@ -175,4 +175,46 @@ class SiteCredentialBrokerTest {
         assertEquals(EXPIRED, broker.respond(old, true))
         assertNull(broker.prompt(PASSKEY))
     }
+    @Test fun automaticDefaultsEnableBothAndNeverRearmAfterNavigationWithoutCommit() {
+        val enabled=mutableSetOf<SiteCredential>()
+        var resets=0
+        val native=SiteCredentialBroker(object:CredentialPlatform {
+            override fun liveOrigin()=live
+            override fun disable():Boolean {enabled.clear();resets++;return true}
+            override fun enable(kind:SiteCredential):CredentialStatus {
+                enabled.add(kind)
+                return if(kind==AUTOFILL)AUTOFILL_ENABLED else PASSKEY_ENABLED
+            }
+        })
+        assertEquals(BLOCKED,native.applyDefaults(page,CredentialPreferences(),false))
+        assertTrue(enabled.isEmpty())
+        assertNull(native.applyDefaults(page,CredentialPreferences(),true))
+        assertEquals(setOf(AUTOFILL,PASSKEY),enabled)
+        val before=resets
+        assertNull(native.applyDefaults(page,CredentialPreferences(),true))
+        assertEquals(before,resets)
+        assertNull(native.applyDefaults(page,CredentialPreferences(autofill=false),true))
+        assertEquals(setOf(PASSKEY),enabled)
+        native.invalidate()
+        assertTrue(enabled.isEmpty())
+        live="https://other.example"
+        assertEquals(BLOCKED,native.applyDefaults(page,CredentialPreferences(),true))
+    }
+
+    @Test fun defaultUnsupportedRoleDoesNotDisableOtherRoleOrLeavePartialUnsafeState() {
+        val enabled=mutableSetOf<SiteCredential>()
+        val native=SiteCredentialBroker(object:CredentialPlatform {
+            override fun liveOrigin()=live
+            override fun disable():Boolean {enabled.clear();return true}
+            override fun enable(kind:SiteCredential):CredentialStatus {
+                if(kind==PASSKEY)return PROVIDER_UNAVAILABLE
+                enabled.add(kind);return AUTOFILL_ENABLED
+            }
+        })
+        assertNull(native.applyDefaults(page,CredentialPreferences(),true))
+        assertEquals(setOf(AUTOFILL),enabled)
+        assertNull(native.invalidate())
+        assertTrue(enabled.isEmpty())
+    }
+
 }

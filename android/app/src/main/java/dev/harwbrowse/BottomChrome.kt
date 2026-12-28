@@ -214,9 +214,7 @@ internal fun BoxScope.BrowserMenu(home:Boolean,canSave:Boolean,saved:Boolean,
                         }
                         if (!home && !fixture && canSave) {
                             HorizontalDivider(Modifier.padding(horizontal=12.dp,vertical=5.dp),color=colors.outlineVariant)
-                            MenuRow("settings","Autofill für diese Seite aktivieren") {action("autofill")}
-                            MenuRow("settings","Passkeys für diese Seite aktivieren") {action("passkey")}
-                            MenuRow("settings","Passwortmanager auswählen") {action("credentialSettings")}
+                            MenuRow("settings","Passwortmanager und Passkeys") {action("credentialSettings")}
                             MenuRow("close","Seitenfreigaben widerrufen") {action("revoke")}
                         }
                     }

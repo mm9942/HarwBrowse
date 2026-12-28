@@ -311,10 +311,53 @@ internal suspend fun Session.sendShared(chat:Conversation,approval:ChatApproval,
         chat.pendingShared=null;chat.busy=false
         val sender=if(permit.review.choice.accountRef!=null)"ChatGPT" else "Harw"
         chat.lines.addAll(listOf("Du · $text","$sender · $result"));chat.draft=""
-    } catch(e:CancellationException){throw e} catch(_:Exception){
-        if(chat.pendingShared===permit)chat.directNotice="Keine bestätigte Antwort. Kein automatischer Neuversand."
+    } catch(e:CancellationException){throw e} catch(e:Exception){
+        if(chat.pendingShared===permit)chat.directNotice=sharedChatFailure(e)
     } finally {
         permit.close()
         if(chat.pendingShared===permit){chat.pendingShared=null;chat.busy=false}
     }
+}
+
+/** One deliberate Send tap is the approval for this exact selected draft/route.
+ * Preparation is local and cannot dispatch. While it suspends, block double
+ * taps and recheck all revisions before handing the one-use permit to execution. */
+internal suspend fun Session.sendSharedOnClick(chat:Conversation, approval:ChatApproval,
+    choice:HarwPageChoice, prepare:suspend (String,HarwPageChoice)->HarwChatPermit?) {
+    val prompt=approval.text
+    fun current()=approval.matches(this,chat,prompt)&&sharedChatChoice==choice&&canSendShared(prompt)
+    if(chat.exchange!=null||chat.busy||!current())return
+    chat.busy=true;chat.directNotice=""
+    var permit:HarwChatPermit?=null
+    try {
+        permit=prepare(prompt,choice)
+        currentCoroutineContext().ensureActive()
+        if(!current())return
+        val reviewed=permit
+        if(reviewed==null || reviewed.review.choice!=choice ||
+            reviewed.review.inputBytes!=prompt.encodeToByteArray().size){
+            chat.directNotice="Modellverbindung oder Freigabe nicht mehr verfügbar."
+            return
+        }
+        // Ownership transfers only immediately before the existing guarded send.
+        permit=null
+        chat.busy=false
+        sendShared(chat,approval,reviewed)
+    } catch(e:CancellationException){throw e}
+    catch(e:Exception){if(current())chat.directNotice=sharedChatFailure(e)}
+    finally {
+        permit?.close()
+        if(chat.pendingShared==null)chat.busy=false
+    }
+}
+
+private fun sharedChatFailure(e:Exception):String {
+    val fault=when(e){
+        is dev.harwbrowse.siwc.PlanResponseFailure->TranslationDispatchException(e.fault,
+            httpStatus=e.httpStatus,requestId=e.requestId,reportedTokens=e.reportedTokens,
+            approvedTokens=e.approvedTokens,reasoningTokens=e.reasoningTokens).description
+        is TranslationDispatchException->e.description
+        else->"Modellanfrage oder Antwortprüfung nicht bestätigt."
+    }
+    return "$fault Kein automatischer Neuversand."
 }

@@ -42,15 +42,21 @@ internal fun planHttpFault(status:Int,body:String?):TranslationDispatchFault {
 }
 
 /** A document request differs from chat. Luna supports structured output and
- * non-reasoning literal translation. Keep unknown model capabilities untouched. SIWC does not
+ * non-reasoning literal translation. Terra supports none/low; Astra requires at
+ * least low. Keep unknown model capabilities untouched. SIWC does not
  * accept max_output_tokens: the native reviewed acceptance budget stays local. */
 internal fun externalPlanRequest(model:String,input:String,instruction:String,documentCount:Int?):JSONObject {
     require(documentCount==null||documentCount in 1..8192)
     val request=JSONObject().put("model",model).put("stream",true).put("store",false)
         .put("instructions",instruction)
         .put("input",JSONArray().put(JSONObject().put("role","user").put("content",input)))
-    if(documentCount!=null&&model=="gpt-6-luna"){
-        request.put("reasoning",JSONObject().put("effort","none"))
+    val effort=when {
+        documentCount!=null && model in setOf("gpt-6-luna","gpt-6.1-terra")->"none"
+        model=="gpt-6.1-terra" || (documentCount!=null&&model=="gpt-6.3-astra")->"low"
+        else->null
+    }
+    effort?.let{request.put("reasoning",JSONObject().put("effort",it))}
+    if(documentCount!=null&&model in setOf("gpt-6-luna","gpt-6.1-terra","gpt-6.3-astra")){
         val schema=JSONObject().put("type","object").put("additionalProperties",false)
             .put("required",JSONArray().put("values"))
             .put("properties",JSONObject().put("values",JSONObject().put("type","array").put("items",JSONObject().put("type","string"))))

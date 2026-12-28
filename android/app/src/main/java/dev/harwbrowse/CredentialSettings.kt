@@ -11,6 +11,11 @@ import android.view.autofill.AutofillManager
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -60,8 +65,27 @@ internal fun nativeCredentialAvailability(context:Context):NativeCredentialAvail
     return NativeCredentialAvailability(autofill,passkeys)
 }
 
+internal data class CredentialPreferences(val autofill:Boolean=true,val passkeys:Boolean=true) {
+    fun allows(kind:SiteCredential)=when(kind){
+        SiteCredential.AUTOFILL->autofill
+        SiteCredential.PASSKEY->passkeys
+    }
+    companion object {
+        const val AUTOFILL="native-autofill-enabled"
+        const val PASSKEYS="native-passkeys-enabled"
+        fun read(context:Context):CredentialPreferences {
+            val prefs=context.getSharedPreferences("browser-options",Context.MODE_PRIVATE)
+            return CredentialPreferences(prefs.getBoolean(AUTOFILL,true),prefs.getBoolean(PASSKEYS,true))
+        }
+        fun set(context:Context,kind:SiteCredential,enabled:Boolean) {
+            context.getSharedPreferences("browser-options",Context.MODE_PRIVATE).edit()
+                .putBoolean(if(kind==SiteCredential.AUTOFILL)AUTOFILL else PASSKEYS,enabled).apply()
+        }
+    }
+}
+
 @Composable
-internal fun CredentialSettingsPane(open:()->Unit) {
+internal fun CredentialSettingsPane(changed:()->Unit,open:()->Unit) {
     val context=LocalContext.current
     var availability by remember(context){mutableStateOf(nativeCredentialAvailability(context))}
     val lifecycle=(context as? ComponentActivity)?.lifecycle
@@ -77,14 +101,21 @@ internal fun CredentialSettingsPane(open:()->Unit) {
     MenuRow("settings","Android-Passwortmanager öffnen",action=open)
     Text("Wähle dort den Anbieter unter „Passwörter, Passkeys und Autofill“. Die genaue Android-Menübezeichnung kann abweichen.",
         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-    Text("Autofill",style=MaterialTheme.typography.titleMedium)
+    var choices by remember(context){mutableStateOf(CredentialPreferences.read(context))}
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Text("Passwort-Autofill",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+        Switch(choices.autofill,{CredentialPreferences.set(context,SiteCredential.AUTOFILL,it);choices=CredentialPreferences.read(context);changed()})
+    }
     Text(when(availability.autofill) {
         AutofillAvailability.Enabled->"Android-Ausfülldienst aktiv"
         AutofillAvailability.NeedsProvider->"Kein Ausfülldienst aktiv"
         AutofillAvailability.Unavailable->"Android-Autofill nicht verfügbar"
         AutofillAvailability.Unknown->"Status des Android-Ausfülldienstes nicht geprüft"
     })
-    Text("Passkeys",style=MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Text("Passkeys",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+        Switch(choices.passkeys,{CredentialPreferences.set(context,SiteCredential.PASSKEY,it);choices=CredentialPreferences.read(context);changed()})
+    }
     Text(when(availability.passkeys) {
         PasskeyAvailability.BrowserApiAvailable->"WebAuthn-Browser-Schnittstelle verfügbar"
         PasskeyAvailability.Unavailable->"WebAuthn-Browser-Schnittstelle nicht verfügbar"
@@ -93,6 +124,6 @@ internal fun CredentialSettingsPane(open:()->Unit) {
     Text("Kompatibilität entscheidet der Passwortmanager. Eine verfügbare Schnittstelle bestätigt noch keine Browser- oder Anbieterfreigabe.",
         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     MenuRow("refresh","Status erneut prüfen") {availability=nativeCredentialAvailability(context)}
-    Text("Auf einer normalen HTTPS-Seite kannst du Autofill oder Passkeys im Browser-Menü für das geladene Dokument aktivieren. Anmeldedaten bleiben bei Android; keine Weitergabe an Übersetzung oder Chat. Im privaten Profil ist diese Freigabe deaktiviert.",
+    Text("Auf normalen HTTPS-Seiten sind beide Funktionen standardmäßig aktiv. Android entscheidet über jede Anmeldung. Anmeldedaten werden nicht an Übersetzung oder Chat weitergegeben. Im privaten Profil bleiben beide Funktionen gesperrt.",
         style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
 }

@@ -45,8 +45,34 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
     private var pending: CredentialPrompt? = null
     private var closed = false
     private var unsafe = false
-    var active:SiteCredential?=null
-        private set
+    private val enabled=mutableSetOf<SiteCredential>()
+    val active:SiteCredential? get()=enabled.firstOrNull()
+    private var appliedDefaults:CredentialPreferences?=null
+
+    /** Both independent native features are opt-out for a real normal HTTPS
+     * document. This never approves a particular password or passkey: Android
+     * and its selected provider still validate origin, RP and user presence. */
+    fun applyDefaults(url:String, preferences:CredentialPreferences, foreground:Boolean):CredentialStatus? {
+        if(unsafe)return CredentialStatus.DISCARD_VIEW
+        val origin=credentialOrigin(url)
+        if(closed||!foreground||origin==null||origin!=liveOrigin()) {
+            return invalidate() ?: CredentialStatus.BLOCKED
+        }
+        if(committed==origin&&appliedDefaults==preferences)return null
+        commit(url)?.let{return it}
+        for(kind in SiteCredential.entries) {
+            if(!preferences.allows(kind))continue
+            val result=try{platform.enable(kind)}catch(_:RuntimeException){
+                // A throwing native enable may be partial; close both safely.
+                return if(reset())CredentialStatus.PROVIDER_UNAVAILABLE else quarantine()
+            }
+            if(result==CredentialStatus.AUTOFILL_ENABLED&&kind==SiteCredential.AUTOFILL ||
+                result==CredentialStatus.PASSKEY_ENABLED&&kind==SiteCredential.PASSKEY) enabled.add(kind)
+            else if(result==CredentialStatus.DISCARD_VIEW)return quarantine()
+        }
+        appliedDefaults=preferences
+        return null
+    }
 
     // Only from a successful, non-demo main-frame onPageCommitVisible.
     fun commit(url: String): CredentialStatus? {
@@ -91,7 +117,7 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
         val result=try {platform.enable(prompt.kind)} catch (_:RuntimeException) {CredentialStatus.PROVIDER_UNAVAILABLE}
         if(result==CredentialStatus.AUTOFILL_ENABLED && prompt.kind==SiteCredential.AUTOFILL ||
             result==CredentialStatus.PASSKEY_ENABLED && prompt.kind==SiteCredential.PASSKEY) {
-            active=prompt.kind
+            enabled.add(prompt.kind)
             return result
         }
         if(!reset()) return quarantine()
@@ -109,7 +135,7 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
     fun rendererGone() {
         // Renderer destruction is the authority boundary: it must never be
         // queried or have credentials reconfigured after this callback.
-        closed=true; committed=null; pending=null; active=null
+        closed=true; committed=null; pending=null; enabled.clear();appliedDefaults=null
     }
 
     fun close(): CredentialStatus? {
@@ -125,7 +151,8 @@ internal class SiteCredentialBroker(private val platform: CredentialPlatform) {
     }
 
     private fun reset():Boolean {
-        active=null
+        enabled.clear()
+        appliedDefaults=null
         return try { platform.disable() } catch (_: RuntimeException) { false }
     }
 
@@ -221,7 +248,12 @@ internal class CredentialWebView(context:Context,private val profile:PrivateProf
                         webAuthnNeedsReset=true
                         WebSettingsCompat.setWebAuthenticationSupport(settings,WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
                         if(WebSettingsCompat.getWebAuthenticationSupport(settings)==WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
-                            CredentialStatus.PASSKEY_ENABLED else CredentialStatus.PROVIDER_UNAVAILABLE
+                            CredentialStatus.PASSKEY_ENABLED else {
+                            WebSettingsCompat.setWebAuthenticationSupport(settings,WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_NONE)
+                            if(WebSettingsCompat.getWebAuthenticationSupport(settings)!=WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_NONE)
+                                CredentialStatus.DISCARD_VIEW
+                            else {webAuthnNeedsReset=false;CredentialStatus.PROVIDER_UNAVAILABLE}
+                        }
                     }
                 }
             }

@@ -52,7 +52,8 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
     val chat=session.current
     val c=MaterialTheme.colorScheme
     val mini=panel==null
-    val empty=chat.lines.isEmpty() && session.pane.isEmpty()
+    val pendingDraft=chat.exchange==null&&chat.draft.isNotBlank()&&(chat.busy||chat.directNotice.isNotBlank())
+    val empty=chat.lines.isEmpty() && session.pane.isEmpty()&&!pendingDraft
     val exchange=chat.exchange
     val context=LocalContext.current.applicationContext
     val accountStatuses=account?.owner?.accounts?.collectAsState()?.value
@@ -115,7 +116,7 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
             }
             key(chat,session.pane) {
                 val scroll=rememberScrollState()
-                if(session.pane=="" && !empty) LaunchedEffect(chat.lines.size) {scroll.scrollTo(scroll.maxValue)}
+                if(session.pane=="" && !empty) LaunchedEffect(chat.lines.size,pendingDraft,chat.busy) {scroll.scrollTo(scroll.maxValue)}
                 Column(Modifier.weight(1f).widthIn(max=720.dp).fillMaxWidth().verticalScroll(scroll)
                     .padding(horizontal=if(mini) 4.dp else 16.dp,vertical=if(short) 2.dp else if(mini) 6.dp else 16.dp),
                     verticalArrangement=Arrangement.spacedBy(if(mini) 10.dp else 16.dp,
@@ -185,6 +186,19 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                                         fontSize=15.sp,lineHeight=22.sp)
                                 }
                             }
+                            if(pendingDraft){
+                                Surface(Modifier.align(Alignment.End).padding(start=16.dp),
+                                    shape=RoundedCornerShape(16.dp),color=c.primaryContainer) {
+                                    Column(Modifier.padding(horizontal=14.dp,vertical=10.dp)) {
+                                        Text(chat.draft,fontSize=15.sp,lineHeight=22.sp)
+                                        Text(if(chat.busy)"Wird gesendet …" else "Nicht bestätigt · Entwurf erhalten",
+                                            color=c.onSurfaceVariant,style=MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                if(!chat.busy && chat.directNotice.isNotBlank())
+                                    Text(chat.directNotice,Modifier.padding(horizontal=8.dp),
+                                        color=c.error,style=MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 }
@@ -197,7 +211,7 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
             else if(session.pane=="") {
                 if(exchange==null) {
                     val notice=when {
-                        chat.busy -> "Antwort ausstehend …"
+                        chat.busy || pendingDraft -> ""
                         chat.directNotice.isNotBlank() -> chat.directNotice
                         configured && chat.draft.isNotBlank() && !validText ->
                             "Nachricht prüfen. Zugangsdaten oder ungültige Zeichen können nicht gesendet werden."
@@ -229,7 +243,17 @@ internal fun ChatTab(session:Session, scope:CoroutineScope, close:()->Unit, open
                             inner()
                         }})
                     ActionIcon("send","An $recipient senden",!chat.busy && chat.draft.isNotBlank() && configured && validText,
-                        tint=c.primary) {session.pane="confirm"}
+                        tint=c.primary) {
+                        if(exchange!=null)session.pane="confirm"
+                        else if(shared!=null) {
+                            val approval=ChatApproval(session)
+                            scope.launch(start=CoroutineStart.UNDISPATCHED) {
+                                session.sendSharedOnClick(chat,approval,shared){prompt,choice->
+                                    HarwPageProvider.prepareChat(context,prompt,choice,provider)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if(session.pane=="confirm") {

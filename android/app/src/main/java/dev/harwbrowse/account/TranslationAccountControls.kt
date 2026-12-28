@@ -97,7 +97,7 @@ internal fun TranslationAccountSettings(account: TranslationAccount,commonCatalo
                 style = MaterialTheme.typography.bodySmall)
         }
         if (provider == TranslationProvider.ChatGPT) {
-            Text("Die Anmeldung gibt keine Seite frei. Erst eine separat freigegebene Übersetzung nutzt deinen ChatGPT-Tarif oder dein Guthaben.",
+            Text("Chat und freigegebene Übersetzungen nutzen deinen ChatGPT-Tarif oder dein Guthaben.",
                 style = MaterialTheme.typography.bodySmall)
         }
         if ((status.phase == LinkPhase.Checking && status.issue == null) || status.phase == LinkPhase.Verifying ||
@@ -210,7 +210,7 @@ internal fun CompactTranslationRoute(
             style = MaterialTheme.typography.bodySmall)
         if (choice != null) {
             val usage = when {
-                status.localPreviewOnly -> " · Nur lokale Vorschau, kein Versand"
+                status.localPreviewOnly -> " · Modellliste noch nicht bestätigt"
                 choice.provider == TranslationProvider.ChatGPT -> " · Nutzt deinen ChatGPT-Tarif"
                 else -> ""
             }
@@ -297,7 +297,7 @@ private fun AccountStatus.description(provider: TranslationProvider, now: Long):
             LinkPhase.Disconnecting -> "Verbindung wird getrennt …"
             LinkPhase.Linked -> when {
                 welcomePending -> "Verbindung in den Einstellungen bestätigen."
-                localPreviewOnly -> "Konto $accountNumber · Nur lokale Vorschau. Seitenversand ist gesperrt."
+                localPreviewOnly -> "Konto $accountNumber · Modellliste noch nicht bestätigt"
                 !eligible(now) -> "Verbunden. Keine Freigabe für Seitenübersetzungen."
                 catalog(now).isEmpty() -> "Konto ${accountNumber} · Noch kein freigegebenes Modell geladen."
                 else -> "Konto ${accountNumber} · Verbunden"

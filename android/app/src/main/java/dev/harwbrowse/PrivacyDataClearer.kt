@@ -29,7 +29,13 @@ internal enum class ClearResult { WAITING, COMPLETED, UNSUPPORTED, UNCONFIRMED }
 
 internal fun clearWebData(request: EraseRequest, done: (Boolean) -> Unit, scope:BrowserDataScope) {
     when (request.kind) {
-        Erase.Cookies -> scope.cookies().removeAllCookies { done(true) }
+        Erase.Cookies -> {
+            val cookies=scope.cookies()
+            cookies.removeAllCookies {
+                if(scope===NormalDataScope)NormalCookiePersistence.afterClear(cookies,done)
+                else done(true)
+            }
+        }
         Erase.Location -> SitePermissionGate({origin->scope.location().clear(origin)},
             {origin,reply->scope.location().getAllowed(origin){reply(it)}}).revokeLocation(requireNotNull(request.site), done)
         Erase.Sites, Erase.Domain -> {

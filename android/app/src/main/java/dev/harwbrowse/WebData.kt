@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
 
 // WebView data is profile-wide. Share operation state across Activity recreation,
 // without retaining any Activity, site name, cookie contents or WebView instance.
-internal class WebData(private val scope:BrowserDataScope=NormalDataScope) {
+internal class WebData(private val scope:BrowserDataScope=NormalDataScope,private val context:android.content.Context?=null) {
     private class State(scope:BrowserDataScope) {
         val clearer=PrivacyDataClearer(start={request,done->clearWebData(request,done,scope)})
         val pendingState=mutableStateOf<Erase?>(null)
@@ -65,6 +65,7 @@ internal class WebData(private val scope:BrowserDataScope=NormalDataScope) {
         requested=value
         val ok=runCatching { cookies.setAcceptCookie(value) }.isSuccess
         refresh()
+        if(ok && permitted==value && scope===NormalDataScope)context?.let{NormalCookiePersistence.savePolicy(it,value)}
         result=if(ok && permitted==value) "Cookie-Einstellung bestätigt" else "Änderung nicht bestätigt"
     }
     fun erase(kind: Erase) = erase(EraseRequest(kind))
@@ -139,7 +140,7 @@ internal fun WebDataScreen(state:WebData,close:()->Unit) {
             Text("Cookies zulassen · wirksam ${label(state.permitted)}")
             state.requested?.let { Text("Zuletzt angefordert · ${label(it)}") }
             Switch(state.permitted==true,state::setPolicy,enabled=state.permitted!=null && state.pending==null)
-            Text("Gilt für die laufende App. Ausschalten löscht keine vorhandenen Cookies.")
+            Text("Im normalen Profil bleibt die Einstellung gespeichert. Ausschalten löscht keine vorhandenen Cookies.")
             Text(when(state.present) {true->"Cookies vorhanden";false->"Keine Cookies gemeldet";null->"Bestand unbekannt"})
             TextButton(state::refresh) { Text("Status aktualisieren") }
             Erase.entries.filterNot { it.scoped }.forEach { kind ->

@@ -99,7 +99,10 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     private var autoOffered:EngineSlot?=null
     private var autoPending:EngineSlot?=null
     fun requestAutoTranslation():Boolean {
-        if(autoOffered===slot||sheet||article!=null||!pagePrepared||!currentArticle(address)||
+        if(autoOffered===slot||sheet||article!=null||!pagePrepared)return false
+        // Model/page capture and native credential access are mutually exclusive.
+        if(view.credentials.active!=null&&!checkBroker(view.credentials.invalidate()))return false
+        if(!currentArticle(address)||
             !ArticleApproval.foregroundEligibleUrl(address,origin))return false
         autoOffered=slot;autoPending=slot;sheet=true
         return true
@@ -407,16 +410,17 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         dropArticle()
         return !closed && checkBroker(view.credentials.invalidate())
     }
+    fun refreshCredentialDefaults(visible:Boolean=true) {
+        if(closed||discarded||!view.rendererUsable)return
+        val allowed=visible&&!demo&&!isPrivate&&ready&&!failed&&!busy&&article==null&&!sheet&&
+            committedUrl==address&&view.url==address
+        checkBroker(view.credentials.applyDefaults(address,CredentialPreferences.read(context),allowed))
+    }
     fun credentialStatus(kind: SiteCredential) {
-        if (closed || discarded || demo || isPrivate || !ready || failed || article!=null || sheet || committedUrl!=address) {
-            Toast.makeText(context,if(isPrivate)"Anmeldefreigaben sind im privaten Profil deaktiviert." else CredentialStatus.BLOCKED.message,Toast.LENGTH_LONG).show()
-            return
-        }
-        val committed=view.credentials.commit(address)
-        val status=committed ?: view.credentials.prompt(kind)?.let {view.credentials.respond(it,true)} ?: CredentialStatus.BLOCKED
-        if(view.credentials.active!=null) retireStandby()
-        checkBroker(status)
-        Toast.makeText(context,status.message,Toast.LENGTH_LONG).show()
+        if(isPrivate||demo)return
+        val previous=CredentialPreferences.read(context)
+        CredentialPreferences.set(context,kind,!previous.allows(kind))
+        refreshCredentialDefaults()
     }
     val view: CredentialWebView = CredentialWebView(context,privateProfile).apply {
         settings.apply {
@@ -551,6 +555,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                 forward = runCatching {v.canGoForward()}.getOrDefault(false)
                 if(!demo) {
                     publishPage(v)
+                    if(!isPrivate)NormalCookiePersistence.request()
                     return
                 }
                 this@Tab.title = v.title.orEmpty().filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }.take(80)
@@ -875,6 +880,11 @@ class MainActivity : ComponentActivity() {
             binderPage?.revoke()
             binderStatus?.close()
             restoredStatus.detach()
+        } else {
+            window.decorView.post {
+                if(hasWindowFocus()) tabs.firstOrNull {ownerPageVisible?.invoke(it)==true}
+                    ?.refreshCredentialDefaults()
+            }
         }
     }
 
@@ -895,6 +905,7 @@ class MainActivity : ComponentActivity() {
         androidFullscreen(window,getSharedPreferences("browser-options",MODE_PRIVATE).getBoolean(START_IMMERSIVE,true))
         networkReady = startup.start() == WorkerStartup.Status.INSTALLED
         PrivateProfileLease.cleanupCold()
+        NormalCookiePersistence.restorePolicy(this)
         tabs.add(Tab(this, false, networkReady,getSharedPreferences("browser-options",MODE_PRIVATE).getBoolean("scripts",true),historyLog))
         setContent {
             val scheme = darkColorScheme(
@@ -976,7 +987,7 @@ class MainActivity : ComponentActivity() {
         val prefs = remember { getSharedPreferences("translation-preview", MODE_PRIVATE) }
         var profile by remember { mutableStateOf(readProfile(prefs)) }
         var settings by remember { mutableStateOf(false) }
-        val webData=remember { WebData() }
+        val webData=remember { WebData(context=this@MainActivity) }
         val session=chatSession
         val defaults=remember(options) {DirectDefaults(options)}
         val siteAuto=remember {SiteAutoTranslation(restorationPending=true)}
@@ -1071,6 +1082,10 @@ class MainActivity : ComponentActivity() {
                 page.isEmpty()&&!settings&&!dataOpen&&!finding&&dock in setOf(Dock.Idle,Dock.Expanded)&&hasWindowFocus()) {
                 if(tab.requestAutoTranslation()&&!siteAuto.wants(tab.origin,defaults.target))siteAuto.noteReviewOffered(tab.origin)
             }
+        }
+        LaunchedEffect(tab,tab.slot,tab.ready,tab.sheet,tab.article,tab.busy,mode,page,settings,dataOpen,finding) {
+            if(!home)tab.refreshCredentialDefaults(mode in setOf(ChatView.Web,ChatView.Bubble)&&
+                page.isEmpty()&&!settings&&!dataOpen&&!finding)
         }
         val rows=tabs.mapIndexed { i,item ->
             TabRow(item.id,item.origin,if(item.isPrivate)"Privat · "+item.title.ifBlank{"Tab ${i+1}"} else item.title,i,item.selected,item.visits,item.pinned,item.category,item.topic,item.workLabel,item.isPrivate)
@@ -1826,7 +1841,9 @@ class MainActivity : ComponentActivity() {
                             }
                             Text("Eine Statusfreigabe verbindet weder den Chat noch die Seitenübersetzung.")
                         }
-                        "login" -> CredentialSettingsPane {action("openAndroidCredentialSettings")}
+                        "login" -> CredentialSettingsPane(
+                            changed={tabs.forEach{it.refreshCredentialDefaults(false)}},
+                            open={action("openAndroidCredentialSettings")})
                         "extensions" -> BlockedFeature(Capability.EXTENSIONS)
                         "model" -> {
                             BrowserProviderSettings(account)
@@ -1857,6 +1874,11 @@ class MainActivity : ComponentActivity() {
         chatSession.detachEnrolled()
         tabs.forEach { it.suspendUi(preserveNativeCredentials=true) }
         super.onPause()
+    }
+
+    override fun onStop() {
+        NormalCookiePersistence.request()
+        super.onStop()
     }
 
     override fun onDestroy() {

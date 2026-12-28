@@ -55,4 +55,52 @@ class PersistentBrowserStateTest {
         assertEquals(listOf("Du · Hello","Harw · Reply"),session.current.lines.toList())
     }
 
+    @Test fun oneClickSharedChatPinsDraftAndReportsTypedFailure()=runBlocking {
+        val session=Session()
+        val choice=HarwPageChoice("chatgpt-plan","gpt-6.1-terra","fixture")
+        session.assignSharedChat(choice)
+        val chat=session.current
+        chat.draft="Hello"
+        var attempts=0
+        var closed=0
+        val make:suspend (String,HarwPageChoice)->HarwChatPermit?={prompt,route->
+            assertEquals("Hello",prompt);assertEquals(choice,route)
+            object:HarwChatPermit {
+                override val review=HarwChatReview(route,"ChatGPT · Responses",5)
+                override suspend fun execute(freshPrompt:String):String {
+                    attempts++
+                    throw dev.harwbrowse.siwc.PlanResponseFailure(TranslationDispatchFault.PlanUsageLimit,429)
+                }
+                override fun cancel()=Unit
+                override fun close(){closed++}
+            }
+        }
+        session.sendSharedOnClick(chat,ChatApproval(session),choice,make)
+        assertEquals(1,attempts);assertEquals(1,closed)
+        assertTrue(chat.directNotice.contains("HTTP 429"))
+        assertTrue(chat.directNotice.contains("Nutzungslimit"))
+        assertEquals("Hello",chat.draft);assertFalse(chat.busy)
+        assertTrue(chat.lines.isEmpty())
+        val stale=ChatApproval(session)
+        session.assignSharedChat(null);session.assignSharedChat(choice)
+        session.sendSharedOnClick(chat,stale,choice,make)
+        assertEquals(1,attempts)
+    }
+
+    @Test fun oneClickSharedChatNeverExecutesAfterPreparationChangedSelection()=runBlocking {
+        val session=Session();val choice=HarwPageChoice("fixture","chat-model")
+        session.assignSharedChat(choice);val chat=session.current;chat.draft="Hello"
+        var calls=0;var closed=0
+        session.sendSharedOnClick(chat,ChatApproval(session),choice){_,route->
+            session.assignSharedChat(null);session.assignSharedChat(choice)
+            object:HarwChatPermit {
+                override val review=HarwChatReview(route,"https://example.invalid",5)
+                override suspend fun execute(freshPrompt:String):String {calls++;return "No"}
+                override fun cancel()=Unit
+                override fun close(){closed++}
+            }
+        }
+        assertEquals(0,calls);assertEquals(1,closed);assertFalse(chat.busy)
+    }
+
 }

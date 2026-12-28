@@ -389,6 +389,12 @@ internal class ChatGptProvider private constructor(private val app: Context?) {
             admit()
             result
         }catch(e:PlanUnauthorized){requireLogin(context);throw e}
+        catch(e:PlanResponseFailure){
+            // Only confirmed invalid authorization requires sign-in again.
+            // A 403 policy or 429 quota rejection never discards valid credentials.
+            if(e.fault==TranslationDispatchFault.PlanAuth && e.httpStatus==401)requireLogin(context)
+            throw e
+        }
         finally{activeExternalAbort.compareAndSet(abort,null);lock.unlock()}
     }
 

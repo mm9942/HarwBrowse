@@ -73,4 +73,18 @@ class PlanResponseFaultTest {
         val unknown=externalPlanRequest("other",input,"Translate literals",1)
         assertFalse(unknown.has("reasoning"));assertFalse(unknown.has("text"))
     }
+    @Test fun exactSelectedTerraAndAstraUseSupportedBoundedReasoning() {
+        val chat=externalPlanRequest("gpt-6.1-terra","Hello","Chat",null)
+        assertEquals("low",chat.getJSONObject("reasoning").getString("effort"))
+        assertFalse(chat.has("text"))
+        val terra=externalPlanRequest("gpt-6.1-terra","literal","Translate",2)
+        assertEquals("none",terra.getJSONObject("reasoning").getString("effort"))
+        assertEquals("json_schema",terra.getJSONObject("text").getJSONObject("format").getString("type"))
+        val astra=externalPlanRequest("gpt-6.3-astra","literal","Translate",2)
+        assertEquals("low",astra.getJSONObject("reasoning").getString("effort"))
+        assertEquals("gpt-6.3-astra",astra.getString("model"))
+        assertFalse(astra.has("max_output_tokens"))
+        assertEquals("json_schema",astra.getJSONObject("text").getJSONObject("format").getString("type"))
+    }
+
 }
