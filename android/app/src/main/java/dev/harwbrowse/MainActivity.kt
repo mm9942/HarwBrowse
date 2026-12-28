@@ -1849,7 +1849,9 @@ class MainActivity : ComponentActivity() {
                             BrowserProviderSettings(account)
                             HorizontalDivider()
                             Text("Seitenübersetzung",style=MaterialTheme.typography.titleLarge)
-                            Text("Verwendet ausschließlich die oben zugeordnete Funktion Übersetzung.",style=MaterialTheme.typography.bodyMedium)
+                            Text(if(HarwPageAnalysis.available)
+                                "Verwendet die zugeordnete Funktion Übersetzung. Eingerichtete Zusatzrollen werden für jede Seite geprüft und separat freigegeben."
+                            else "Verwendet ausschließlich die oben zugeordnete Funktion Übersetzung.",style=MaterialTheme.typography.bodyMedium)
                             TargetLanguagePicker(defaults.target) {defaults.target=it}
                             Text("Wähle auf der geöffneten Website „Seite übersetzen“. Jede Seite braucht deine Freigabe.")
                             Text("Geschützte Inhalte und werkübergreifende Glossare werden nicht unterstützt.")

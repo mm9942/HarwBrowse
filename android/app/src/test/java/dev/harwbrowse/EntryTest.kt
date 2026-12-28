@@ -54,7 +54,8 @@ class EntryTest {
         ui.activityRule.scenario.recreate()
         ui.waitForIdle()
         settings(); click("Übersetzung und Modelle")
-        ui.onNodeWithText("Lokales Beispiel öffnen").assertIsNotEnabled()
+        if(BuildConfig.DEBUG) ui.onNodeWithText("Lokales Beispiel öffnen").assertIsNotEnabled()
+        else ui.onNodeWithText("Lokales Beispiel öffnen").assertDoesNotExist()
         icon("Zurück");click("Datenschutz und JavaScript")
         ui.onNodeWithText("System-WebView · HTTPS · JavaScript im aktuellen Tab aus").assertExists()
     }
@@ -133,6 +134,25 @@ class EntryTest {
         fun click(label: String) {
             ui.onNode(hasAnyAncestor(isDialog()) and hasText(label)).performClick()
             ui.waitForIdle()
+        }
+        if(!BuildConfig.DEBUG) {
+            // Release contains the real target preference/account surface, never
+            // the synthetic debug example controls. Exercise that real setting.
+            settings(); this.click("Übersetzung und Modelle")
+            ui.onNodeWithText("Beispielmodell").assertDoesNotExist()
+            ui.onNodeWithText("Lokales Beispiel öffnen").assertDoesNotExist()
+            ui.onNodeWithText("Zielsprache").performScrollTo().assertIsDisplayed()
+            this.click("Deutsch")
+            ui.onNode(hasText("English") and hasClickAction()).performClick()
+            ui.waitForIdle()
+            val prefs=ui.activity.getSharedPreferences("browser-options",0)
+            org.junit.Assert.assertEquals(Target.English,TargetPreference.read(prefs))
+            ui.activityRule.scenario.recreate()
+            ui.waitForIdle()
+            settings();this.click("Übersetzung und Modelle")
+            ui.onNodeWithText("English").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("Beispielmodell").assertDoesNotExist()
+            return
         }
         settings(); this.click("Übersetzung und Modelle"); this.click("Beispielmodell")
         click("Eigenes Übersetzungsmodell")
