@@ -115,22 +115,72 @@ internal class ActiveSessionPersistence(private val read:suspend ()->List<String
     class Gate {val lock=Mutex();var owner:Any?=null}
     private val token=Any()
     private var saved:ActiveSessionSnapshot?=null
+    private var pendingRestore: ActiveSessionSnapshot? = null
+
+    enum class RestoreResult { Ready, Deferred, Unavailable }
+
     var notice by mutableStateOf("Tab-Sitzung wird geladen …")
         private set
     suspend fun load():ActiveSessionSnapshot?=gate.lock.withLock {
         gate.owner=null
+        saved=null
+        pendingRestore=null
         val value=read()?.let(ActiveSessionCodec::decode)
         if(value==null) {notice="Gesicherte Tab-Sitzung ist nicht lesbar. Keine Überschreibung.";return@withLock null}
-        gate.owner=token;saved=value;notice="";value
+        gate.owner=token
+        saved=value
+        pendingRestore=value.takeIf { it.enabled && it.tabs.isNotEmpty() }
+        notice=""
+        value
     }
     suspend fun save(snapshot:ActiveSessionSnapshot):Boolean=gate.lock.withLock {
-        if(gate.owner!==token || saved==null)return@withLock false
+        if(gate.owner!==token || saved==null || pendingRestore!=null)return@withLock false
         if(snapshot==saved)return@withLock true
         val payload=runCatching{ActiveSessionCodec.encode(snapshot)}.getOrNull() ?: return@withLock false
         if(!write(payload)){notice="Tab-Sitzung konnte nicht gesichert werden.";return@withLock false}
         saved=snapshot;notice="";true
     }
-    fun interruptedRestoration(){notice="Gesicherte Sitzung bleibt erhalten; Wiederherstellung beim nächsten Start."}
+    /**
+     * Retry from current capacity. Allocate without publishing; install must be atomic,
+     * return false without taking ownership, and never throw after taking ownership.
+     */
+    suspend fun <T : Any> retryRestoration(
+        capacity: Int,
+        create: (RecoveryTab) -> T?,
+        prepare: (T, RecoveryTab) -> Boolean,
+        dispose: (T) -> Unit,
+        install: (ActiveSessionSnapshot, List<T>) -> Boolean
+    ): RestoreResult = gate.lock.withLock {
+        if (gate.owner !== token) return@withLock RestoreResult.Unavailable
+        val snapshot = pendingRestore ?: return@withLock RestoreResult.Ready
+        if (snapshot.tabs.size > capacity) {
+            interruptedRestoration()
+            return@withLock RestoreResult.Deferred
+        }
+        val candidates = mutableListOf<T>()
+        var installed = false
+        try {
+            for (row in snapshot.tabs) {
+                val candidate = create(row) ?: return@withLock RestoreResult.Deferred
+                candidates.add(candidate)
+                if (!prepare(candidate, row)) return@withLock RestoreResult.Deferred
+            }
+            if (!install(snapshot, candidates.toList())) return@withLock RestoreResult.Deferred
+            installed = true
+            pendingRestore = null
+            notice = ""
+            RestoreResult.Ready
+        } finally {
+            if (!installed) {
+                candidates.asReversed().forEach { candidate ->
+                    try { dispose(candidate) } catch (_: RuntimeException) { /* Continue releasing candidates. */ }
+                }
+                interruptedRestoration()
+            }
+        }
+    }
+
+    fun interruptedRestoration(){notice="Gesicherte Sitzung bleibt erhalten; Wiederherstellung kann erneut versucht werden."}
     companion object {
         private val deviceGate=Gate()
         fun device(context:Context):ActiveSessionPersistence {

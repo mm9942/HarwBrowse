@@ -126,7 +126,8 @@ internal object OriginHistoryCodec{
 internal class OriginHistoryPersistence(
     private val history:OriginHistory,private val read:suspend ()->List<String>?,
     private val legacy:suspend ()->List<String>?,private val save:suspend (List<String>)->Boolean,
-    private val erase:suspend ()->Boolean,private val defaultRecording:Boolean=false
+    private val erase:suspend ()->Boolean,private val defaultRecording:Boolean=false,
+    private val clearPending:()->Boolean={false},private val markClearPending:(Boolean)->Boolean={true}
 ){
     private val writer=Mutex()
     var ready by mutableStateOf(false)
@@ -136,15 +137,24 @@ internal class OriginHistoryPersistence(
     var clearRequest by mutableLongStateOf(0L)
         private set
     private var handled=0L
+    private var clearMarked=false
+    private fun mark(value:Boolean)=try {markClearPending(value)} catch (_:RuntimeException){false}
     private var saved:OriginHistorySnapshot?=null
     fun requestClear(){
         ready=false
         history.clear()
         notice="Verlauf wird auf diesem Gerät gelöscht …"
+        clearMarked=mark(true)
+        if(!clearMarked)notice="Löschauftrag konnte nicht gesichert werden. Erneut löschen."
         clearRequest++
     }
     suspend fun initialize()=writer.withLock {initializeLocked()}
     private suspend fun initializeLocked(){
+        if(try {clearPending()} catch (_:RuntimeException){true}){
+            history.clear()
+            notice="Frühere Löschung nicht bestätigt. Erneut löschen, um den Gerätespeicher zu bereinigen."
+            return
+        }
         val token=history.loadToken()
         val encoded=read()
         if(encoded==null){notice="Verlauf ist nicht lesbar. Vorhandene Daten bleiben unverändert.";return}
@@ -171,7 +181,8 @@ internal class OriginHistoryPersistence(
             val blank=OriginHistorySnapshot(false,emptyList())
             // Erase the previous manual vault before deleting the replacement.
             // If that fails, do not delete the replacement and revive old data.
-            if(erase()&&save(OriginHistoryCodec.encode(blank))){
+            if(clearMarked&&erase()&&save(OriginHistoryCodec.encode(blank))&&(clearRequest!=request||mark(false))){
+                if(clearRequest==request)clearMarked=false
                 saved=blank
                 if(clearRequest==request){ready=true;notice=""}
             }else{

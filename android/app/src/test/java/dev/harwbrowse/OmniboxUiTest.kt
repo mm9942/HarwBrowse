@@ -62,8 +62,23 @@ class OmniboxUiTest {
 
     @Test fun providerResponsesRemainTextOnlyAndBoundToTheRequest() {
         val data = """["garten",["garten blumen","Garten Blumen","https://example.org","fremd","garten/privat",2]]"""
-        assertEquals(listOf("garten blumen"), OmniboxRemote.decode(data, "garten"))
-        assertTrue(OmniboxRemote.decode(data, "anderer").isEmpty())
-        assertTrue(OmniboxRemote.decode(" ".repeat(17000), "garten").isEmpty())
+        assertEquals(OmniRemoteResult.Suggestions(listOf("garten blumen")), OmniboxRemote.decode(data, "garten"))
+        assertEquals(OmniRemoteResult.TemporaryFailure, OmniboxRemote.decode(data, "anderer"))
+        assertEquals(OmniRemoteResult.TemporaryFailure, OmniboxRemote.decode(" ".repeat(17000), "garten"))
+    }
+
+    @Test fun emptyDeniedAndTemporaryFailureHaveDistinctRetryRules() {
+        val empty = OmniboxRemote.decode("""["garten",[]]""", "garten")
+        assertEquals(OmniRemoteResult.Empty, empty)
+        assertEquals(OmniRemoteResult.TemporaryFailure, OmniboxRemote.decode("{", "garten"))
+        assertEquals(OmniRemoteResult.Denied, OmniboxRemote.httpFailure(403))
+        assertEquals(OmniRemoteResult.Denied, OmniboxRemote.httpFailure(302))
+        assertEquals(OmniRemoteResult.TemporaryFailure, OmniboxRemote.httpFailure(429))
+        assertEquals(OmniRemoteResult.TemporaryFailure, OmniboxRemote.httpFailure(503))
+        assertTrue(OmniRemoteResult.canStart(true, false, OmniRemoteResult.TemporaryFailure))
+        assertFalse(OmniRemoteResult.canStart(false, false, OmniRemoteResult.TemporaryFailure))
+        assertFalse(OmniRemoteResult.canStart(true, true, null))
+        assertFalse(OmniRemoteResult.canStart(true, false, empty))
+        assertFalse(OmniRemoteResult.canStart(true, false, OmniRemoteResult.Denied))
     }
 }

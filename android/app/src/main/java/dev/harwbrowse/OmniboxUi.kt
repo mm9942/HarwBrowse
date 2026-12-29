@@ -62,22 +62,27 @@ internal fun BrowserOmnibox(
     var finished by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var prefs by remember(options) { mutableStateOf(OmniPreferences.read(options)) }
+    var editVersion by remember { mutableStateOf(0) }
     val query = value.text
     val local = remember(query, context, prefs.engine) { Omnibox.rows(query, context, prefs.engine) }
     val eligible = focused && !settings && networkReady && !finished &&
         Omnibox.canRequest(query, context, prefs.engine, prefs.remote, edited, value.composition != null)
-    // New state on every edit, including A → B → A. Late results belong to the old request.
-    var requested by remember(query, eligible, prefs) { mutableStateOf(false) }
-    var replies by remember(query, eligible, prefs) { mutableStateOf<List<String>?>(null) }
-    LaunchedEffect(query, eligible, requested, prefs) {
-        if (eligible && requested && replies == null && query == value.text && focused &&
-            !settings && !finished && prefs == OmniPreferences.read(options)) {
-            val now = sources()
-            if (now.currentId == context.currentId && now.scope == context.scope) {
-                replies = OmniboxRemote.fetch(query, now, prefs, edited, value.composition != null)
-            }
-        }
+    val version = editVersion
+    var attempt by remember(version, eligible, prefs, context.currentId, context.scope) { mutableStateOf(0) }
+    var outcome by remember(version, eligible, prefs, context.currentId, context.scope) {
+        mutableStateOf<OmniRemoteResult?>(null)
     }
+    val loading = attempt > 0 && outcome == null
+    LaunchedEffect(version, eligible, prefs, context.currentId, context.scope, attempt) {
+        if (!eligible || attempt == 0) return@LaunchedEffect
+        val now = sources()
+        outcome = if (version == editVersion && query == value.text && focused &&
+            !settings && !finished && prefs == OmniPreferences.read(options) &&
+            now.currentId == context.currentId && now.scope == context.scope) {
+            OmniboxRemote.fetch(query, now, prefs, edited, value.composition != null)
+        } else OmniRemoteResult.Denied
+    }
+    val replies = (outcome as? OmniRemoteResult.Suggestions)?.items
     val rows = remember(local, replies, context, query, prefs) {
         if (replies.isNullOrEmpty()) local else Omnibox.rows(query, context, prefs.engine, replies.orEmpty())
     }
@@ -119,6 +124,7 @@ internal fun BrowserOmnibox(
     }
     fun change(next: TextFieldValue, typed: Boolean) {
         if (next.text != value.text) {
+            editVersion++
             selected = null
             edited = typed
             error = null
@@ -187,12 +193,26 @@ internal fun BrowserOmnibox(
                         }
                     }
                     if (eligible) item {
-                        TextButton(onClick = { requested = true }, enabled = !requested,
+                        TextButton(onClick = {
+                            val now = sources()
+                            if (version == editVersion && now.currentId == context.currentId &&
+                                now.scope == context.scope && focused && !settings && !finished &&
+                                prefs == OmniPreferences.read(options) &&
+                                Omnibox.canRequest(value.text, now, prefs.engine, prefs.remote, edited,
+                                    value.composition != null) &&
+                                OmniRemoteResult.canStart(eligible, attempt > 0 && outcome == null, outcome)) {
+                                outcome = null
+                                attempt++
+                            }
+                        }, enabled = OmniRemoteResult.canStart(eligible, loading, outcome),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text(when {
-                                !requested -> "Vorschläge abrufen · DuckDuckGo"
-                                replies == null -> "Vorschläge werden geladen …"
-                                replies.isNullOrEmpty() -> "Keine Online-Vorschläge verfügbar"
+                                loading -> "Vorschläge werden geladen …"
+                                outcome == null -> "Vorschläge abrufen · DuckDuckGo"
+                                outcome == OmniRemoteResult.Empty -> "Keine passenden Online-Vorschläge"
+                                outcome == OmniRemoteResult.Denied -> "Online-Vorschläge nicht zulässig"
+                                outcome == OmniRemoteResult.TemporaryFailure ->
+                                    "Online-Vorschläge fehlgeschlagen · Erneut versuchen"
                                 else -> "Vorschläge von DuckDuckGo"
                             })
                         }

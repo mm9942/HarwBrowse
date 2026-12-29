@@ -1019,7 +1019,8 @@ class MainActivity : ComponentActivity() {
             legacy={withContext(Dispatchers.IO){Favorites.history.read(applicationContext)}},
             save={rows->withContext(Dispatchers.IO){OriginHistoryCodec.vault.save(applicationContext,rows)}},
             erase={withContext(Dispatchers.IO){Favorites.history.delete(applicationContext)&&OriginHistoryCodec.vault.delete(applicationContext)}},
-            defaultRecording=true)}
+            clearPending={prefs.getBoolean("origin-history-clear-pending",false)},
+            markClearPending={pending->prefs.edit().putBoolean("origin-history-clear-pending",pending).commit()})}
         LaunchedEffect(historyStore){
             historyStore.initialize()
             snapshotFlow{historyLog.snapshot() to historyStore.clearRequest}.collect{(snapshot,request)->
@@ -1150,41 +1151,67 @@ class MainActivity : ComponentActivity() {
         // started while the encrypted vault was opening. Restored unselected
         // tabs are lazy placeholders; only the selected tab performs a GET.
         LaunchedEffect(recoveryStore) {
-            val loaded=recoveryStore.load()?:return@LaunchedEffect
-            restoreEnabled=loaded.enabled
-            if(loaded.enabled && loaded.tabs.isNotEmpty()) {
-                val initial=tab
-                val replace=tabs.size==1 && initial.address.isEmpty() && !initial.isPrivate && !initial.demo &&
-                    page.isEmpty() && mode==ChatView.Web && dock!=Dock.Address
-                val capacity=if(replace)8 else 8-tabs.size
-                if(loaded.tabs.size>capacity){recoveryStore.interruptedRestoration();return@LaunchedEffect}
-                val candidates=mutableListOf<Tab>()
-                for(row in loaded.tabs) {
-                    val item=createBrowserTab(false,row.scripts&&scripts,false)
-                    if(item==null || !item.prepareRecovered(row)) {
-                        item?.dispose();candidates.forEach{it.dispose()}
-                        recoveryStore.interruptedRestoration();return@LaunchedEffect
+            val loaded = recoveryStore.load() ?: return@LaunchedEffect
+            restoreEnabled = loaded.enabled
+
+            fun mayReplace(initial: Tab): Boolean =
+                tabs.size == 1 && tabs.first() === initial && initial.address.isEmpty() &&
+                    !initial.isPrivate && !initial.demo && page.isEmpty() &&
+                    mode == ChatView.Web && dock != Dock.Address
+
+            snapshotFlow {
+                val initial = tab
+                Triple(initial, tabs.size, mayReplace(initial))
+            }.collect { (initial, count, replace) ->
+                if (restoreReady || tab !== initial || tabs.size != count || mayReplace(initial) != replace)
+                    return@collect
+                var resumed: Tab? = null
+                var replaced: Tab? = null
+                val result = recoveryStore.retryRestoration(
+                    capacity = if (replace) 8 else 8 - count,
+                    create = { row -> createBrowserTab(false, row.scripts && scripts, false) },
+                    prepare = { item, row -> item.prepareRecovered(row) },
+                    dispose = { item -> item.dispose() },
+                    install = install@{ snapshot, candidates ->
+                        if (tab !== initial || tabs.size != count || mayReplace(initial) != replace)
+                            return@install false
+                        val restoredOrder = if (overviewEdited) null else snapshot.restoredOrder(candidates.map { it.id })
+                        val selected = if (replace) candidates[snapshot.selected] else null
+                        if (selected != null) {
+                            dispatch.invalidate()
+                            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                                tabs.clear()
+                                tabs.addAll(candidates)
+                                tab = selected
+                                selected.selected = ++selectionCounter
+                                dock = if (selected.address.isEmpty()) Dock.Expanded else Dock.Idle
+                            }
+                            replaced = initial
+                            resumed = selected
+                        } else {
+                            tabs.addAll(candidates)
+                        }
+                        if (restoredOrder != null) {
+                            manualOrder = restoredOrder
+                            sort = snapshot.sort
+                            grouping = snapshot.grouping
+                        }
+                        true
                     }
-                    candidates.add(item)
-                }
-                if(replace) {
-                    dispatch.invalidate();tabs.clear();tabs.addAll(candidates)
-                    val next=candidates[loaded.selected];tab=next;next.selected=++selectionCounter
-                    if(next.restoredPending&&networkReady)next.resumeRecovered()
-                    dock=if(next.address.isEmpty())Dock.Expanded else Dock.Idle
-                    window.decorView.post {initial.dispose()}
-                }else{tabs.addAll(candidates)}
-                // A slow vault read must not undo changes made in the overview
-                // or replace the order of an explicitly loaded layout.
-                if(!overviewEdited) {
-                    manualOrder=loaded.restoredOrder(candidates.map{it.id})
-                    sort=loaded.sort
-                    grouping=loaded.grouping
+                )
+                if (result == ActiveSessionPersistence.RestoreResult.Ready) {
+                    restoreReady = true
+                    replaced?.let { old -> window.decorView.post { old.dispose() } }
+                    resumed?.let { selected ->
+                        if (selected.restoredPending && networkReady) selected.resumeRecovered()
+                    }
                 }
             }
-            restoreReady=true
-            snapshotFlow{activeSnapshot()}.collect {snapshot->
-                if(snapshot==activeSnapshot())recoveryStore.save(snapshot)
+        }
+        LaunchedEffect(recoveryStore, restoreReady) {
+            if (!restoreReady) return@LaunchedEffect
+            snapshotFlow { activeSnapshot() }.collect { snapshot ->
+                if (snapshot == activeSnapshot()) recoveryStore.save(snapshot)
             }
         }
         fun visit(value:String,newTab:Boolean=false):Boolean {

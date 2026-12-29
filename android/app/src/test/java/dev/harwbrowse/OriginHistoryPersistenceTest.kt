@@ -78,4 +78,32 @@ class OriginHistoryPersistenceTest{
         assertEquals(original,OriginHistoryCodec.decode(OriginHistoryCodec.encode(original)))
         assertNull(OriginHistoryCodec.decode(listOf("{\"schema\":2,\"recording\":true}","{\"origin\":\"https://reader.invalid\",\"count\":1.5,\"last\":10}")))
     }
+
+    @Test fun interruptedClearSuppressesOldHistoryAndLegacyMigration()=runBlocking {
+        for (failSave in listOf(false,true)) {
+            var disk=OriginHistoryCodec.encode(OriginHistorySnapshot(true,
+                listOf(OriginVisit("https://reader.invalid",1,100))))
+            var pending=false
+            fun owner(history:OriginHistory)=OriginHistoryPersistence(history,{disk},
+                {listOf("https://legacy.invalid")},{if(failSave)false else {disk=it;true}},
+                {disk=emptyList();true},defaultRecording=true,
+                clearPending={pending},markClearPending={pending=it;true})
+            val history=OriginHistory();val first=owner(history);first.initialize()
+            first.requestClear()
+            if(failSave)first.persist(history.snapshot(),first.clearRequest)
+            val reopened=OriginHistory();val next=owner(reopened);next.initialize()
+            assertTrue(pending);assertFalse(next.ready);assertFalse(reopened.enabled)
+            assertTrue(reopened.entries.isEmpty())
+        }
+    }
+
+    @Test fun failedDurableMarkerDoesNotEraseEitherStore()=runBlocking {
+        var deletes=0
+        val history=OriginHistory()
+        val owner=OriginHistoryPersistence(history,{emptyList()},{emptyList()},
+            {true},{deletes++;true},markClearPending={false})
+        owner.initialize();owner.requestClear()
+        owner.persist(history.snapshot(),owner.clearRequest)
+        assertEquals(0,deletes);assertFalse(owner.ready);assertFalse(history.enabled)
+    }
 }
