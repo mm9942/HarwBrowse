@@ -9,21 +9,35 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 
 // User-authored notebook only. Never assign a Harw work or attest reading from a URL.
-internal data class TermScope(val series:String,val work:String,val edition:String,val language:String) {
-    fun valid()=listOf(series,work,edition,language).all(::shortTerm)
+// A website is an additional restriction. A path, tab group or URL never
+// decides membership of a story. Legacy rows remain notebook-only.
+internal data class TermSite(val origin:String,val targetCode:String) {
+    fun valid()=origin.length<=261 && directOrigin(origin)==origin &&
+        targetCode.matches(Regex("[a-z]{2,3}(-[A-Za-z0-9]{2,8})*"))
+}
+internal data class TermScope(val series:String,val work:String,val edition:String,val language:String,
+                             val site:TermSite?=null) {
+    fun valid()=listOf(series,work,edition,language).all(::shortTerm) && (site==null || site.valid())
 }
 private fun shortTerm(s:String)=s.length in 1..72 && s==s.trim() && s.isNotBlank() &&
     s.none {it.isISOControl() || it in "<>@"}
 internal data class LocalTerm(val scope:TermScope,val section:String,val kind:String,val source:String,val value:String) {
     fun encode():String {
         require(scope.valid() && kind in kinds && listOf(section,source,value).all(::shortTerm))
-        return JSONArray(listOf(scope.series,scope.work,scope.edition,scope.language,section,kind,source,value)).toString()
+        val row=JSONArray(listOf(scope.series,scope.work,scope.edition,scope.language,section,kind,source,value))
+        scope.site?.let { row.put(it.origin).put(it.targetCode) }
+        return row.toString()
     }
     companion object {
         val kinds=listOf("Name","Alias","Begriff","Beziehung","Fakt")
         fun decode(line:String):LocalTerm {
             val a=JSONArray(line)
-            val item=LocalTerm(TermScope(a.getString(0),a.getString(1),a.getString(2),a.getString(3)),
+            val site=when(a.length()) {
+                8 -> null
+                10 -> TermSite(a.getString(8),a.getString(9))
+                else -> error("Invalid glossary row")
+            }
+            val item=LocalTerm(TermScope(a.getString(0),a.getString(1),a.getString(2),a.getString(3),site),
                 a.getString(4),a.getString(5),a.getString(6),a.getString(7))
             require(item.encode()==line)
             return item
@@ -72,6 +86,25 @@ internal object LocalTerms {
     }
     class Snapshot(val revision:Long,val scope:TermScope,val section:String,val rows:List<LocalTerm>,
         val incarnation:Any)
+    // Reveal only section labels within this user-selected story and site.
+    // No inferred order, remembered page grant or automatic future lookup.
+    data class Section(val scope:TermScope,val section:String,val revision:Long,val incarnation:Any) {
+        fun current(snapshot:Snapshot)=scope==snapshot.scope && section==snapshot.section &&
+            revision==snapshot.revision && incarnation===snapshot.incarnation
+    }
+    internal fun choices(rows:List<LocalTerm>,site:TermSite,series:String,work:String,
+                         version:Long,token:Any):List<Section> {
+        require(site.valid() && shortTerm(series) && shortTerm(work))
+        return rows.filter {
+            it.scope.site==site && it.scope.series==series && it.scope.work==work && it.kind!="Fakt"
+        }.map {Section(it.scope,it.section,version,token)}.distinct()
+    }
+    @Synchronized fun sections(c:Context,site:TermSite,series:String,work:String):List<Section> {
+        val token=revision.open(deletionPending(c))
+        val lines=checkNotNull(vault.read(c))
+        return choices(lines.drop(1).map(LocalTerm::decode),site,series,work,
+            lines.firstOrNull()?.toLong()?:0L,token)
+    }
     // Exact manually selected section only. No inferred through-position or cross-edition reuse.
     fun select(rows:List<LocalTerm>,scope:TermScope,section:String)=
         rows.filter {it.scope==scope && it.section==section}
@@ -110,6 +143,13 @@ internal object LocalTerms {
 @Composable internal fun TermNotebook(c:Context) {
     val scope=rememberCoroutineScope()
     val fields=remember {mutableStateListOf("","","","","","","")}
+    var bindSite by remember {mutableStateOf(false)}
+    var origin by remember {mutableStateOf("")}
+    var target by remember {mutableStateOf(Target.Deutsch)}
+    fun resetSelection() {
+        fields[5]=""
+        fields[6]=""
+    }
     var kind by remember {mutableStateOf(LocalTerm.kinds.first())}
     var snapshot by remember {mutableStateOf<LocalTerms.Snapshot?>(null)}
     var busy by remember {mutableStateOf(false)}
@@ -120,6 +160,8 @@ internal object LocalTerms {
     LaunchedEffect(generation) {
         if(snapshot?.incarnation!==generation) {
             snapshot=null
+            origin=""
+            bindSite=false
             fields.indices.forEach {fields[it]=""}
             confirm=false
         }
@@ -142,18 +184,38 @@ internal object LocalTerms {
     if(LocalTerms.deletionPending(c))
         Text("Die letzte Löschung wurde nicht bestätigt. Wiederhole die Löschung, um das Glossar wieder zu öffnen.")
     PreferenceSwitch("Glossar für diese Ansicht öffnen",enabled) {
-        if(!busy) { enabled=it; snapshot=null; fields.indices.forEach {i->fields[i]=""} }
+        if(!busy) { enabled=it; snapshot=null; origin=""; bindSite=false; fields.indices.forEach {i->fields[i]=""} }
     }
     if(enabled) {
+        PreferenceSwitch("Für den Vergleich auf einer Website speichern",bindSite) {
+            if(!busy) { bindSite=it; snapshot=null; resetSelection() }
+        }
+        if(bindSite) {
+            Text("Gib die genaue HTTPS-Adresse ohne Pfad ein. Beim direkten API-Übersetzen kannst du diesen Abschnitt auf derselben Website erneut auswählen. Beziehungen bleiben persönliche Hinweise.")
+            OutlinedTextField(origin,{value->
+                origin=value
+                snapshot=null
+                resetSelection()
+            },Modifier.fillMaxWidth(),enabled=!busy,singleLine=true,label={Text("Website · https://lesen.example.org")})
+            if(origin.isNotEmpty() && (directOrigin(origin)!=origin || !ArticleApproval.eligibleUrl(origin+"/",origin)))
+                Text("Gib eine unterstützte HTTPS-Website ohne Pfad, Port oder abschließenden Schrägstrich ein.")
+            TargetLanguagePicker(target,!busy) { choice ->
+                target=choice
+                snapshot=null
+                resetSelection()
+            }
+        } else Text("Notizen ohne Website bleiben nur hier im Glossar.")
         listOf("Serie","Werk","Ausgabe","Quellsprache","Abschnitt","Ausdruck","Eintrag").forEachIndexed { i,label ->
             OutlinedTextField(fields[i],{v->
-                fields[i]=v.take(72)
-                if(i<5) {snapshot=null;fields[5]="";fields[6]=""}
+                fields[i]=if(i<5) v else v.take(72)
+                if(i<5) {snapshot=null;resetSelection()}
             },Modifier.fillMaxWidth(),enabled=!busy,singleLine=true,label={Text(label)})
             if(i==4) {
-                val binding=TermScope(fields[0],fields[1],fields[2],fields[3])
+                val site=if(bindSite) TermSite(origin,target.code) else null
+                val binding=TermScope(fields[0],fields[1],fields[2],fields[3],site)
                 val section=fields[4]
-                MenuRow("history","Abschnitt öffnen",!busy && binding.valid() && shortTerm(section)) {
+                MenuRow("history","Abschnitt öffnen",!busy && binding.valid() && shortTerm(section) &&
+                    (site==null || ArticleApproval.eligibleUrl(origin+"/",origin))) {
                     runEdit {LocalTerms.read(c,binding,section)}
                 }
             }

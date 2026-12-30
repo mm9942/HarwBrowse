@@ -279,7 +279,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         else -> null
     }
     LaunchedEffect(selectedTerms,bridge) {
-        if(selectedTerms!=null && bridge!=null) {
+        if(selectedTerms!=null) {
             delay(PageAllowance.DURATION)
             if(terms===selectedTerms) dropTerms()
         }
@@ -288,7 +288,8 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         !direct || visit!=null || tab.planModel!=null || slot!==tab.slot || tab.address!=url -> null
         bridge==null && unavailable==null && !inProgress && selectedTerms==null -> ({
             key(tab,slot,url,target,model,termGeneration) {
-                SelectPageTerms(tab.view.context.applicationContext,slot,url,target,termGeneration) { chosen ->
+                SelectPageTerms(tab.view.context.applicationContext,slot,url,target,termGeneration,
+                    current={selected(tab) && tab.sheet && tab.slot===slot && tab.currentArticle(url)}) { chosen ->
                     if(tab.sheet && tab.slot===slot && tab.address==url && tab.article==null &&
                         account.provider==TranslationProvider.OpenAiApi && running==null &&
                         LocalTerms.lookupGeneration===termGeneration) terms=chosen
@@ -307,7 +308,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 Text("Lokaler Wortlautvergleich · einzelne Textstellen",style=MaterialTheme.typography.titleSmall)
                 if(matches.isEmpty()) Text("Keine passenden Begriffe in den geprüften Textstellen.")
                 for(match in matches) {
-                    Text(match.term.source+" → "+match.term.value+" · "+match.matched+" von "+match.seen+" wörtlich gefunden")
+                    Text(match.description())
                 }
                 TextButton({dropTerms()}) {Text("Vergleich schließen")}
             }
