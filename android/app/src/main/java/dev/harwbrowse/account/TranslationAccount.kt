@@ -103,6 +103,8 @@ internal interface TranslationAccountOwner {
     val accounts: StateFlow<Map<TranslationProvider, AccountStatus>>
     fun onForeground()
     fun invalidateReview() = Unit
+    /** Retire page grants on an explicit role change, including an uncertain native write. */
+    fun pageAssignmentChanged(expectedRevision: Long) = Unit
     fun onDetach() = invalidateReview()
     fun isLive(choice: TranslationChoice): Boolean = true
     fun request(provider: TranslationProvider, revision: Long, action: AccountAction)

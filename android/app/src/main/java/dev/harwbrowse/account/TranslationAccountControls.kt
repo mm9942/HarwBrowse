@@ -125,7 +125,11 @@ internal fun TranslationAccountSettings(account: TranslationAccount,commonCatalo
         }
         if (allowed(AccountAction.Discover)) {
             OutlinedButton({ act(AccountAction.Discover) }) {
-                Text(if (status.models.isEmpty()) "Modelle laden" else "Modelle aktualisieren")
+                Text(when {
+                    status.issue == AccountIssue.DiscoveryFailed -> "Modellliste erneut laden"
+                    status.models.isEmpty() -> "Modelle laden"
+                    else -> "Modelle aktualisieren"
+                })
             }
             if(!commonCatalogue)ModelList(account, status)
         }
@@ -144,7 +148,7 @@ internal fun TranslationAccountSettings(account: TranslationAccount,commonCatalo
     } else if (allowed(AccountAction.DismissWelcome)) {
         AlertDialog(onDismissRequest = { act(AccountAction.DismissWelcome) },
             title = { Text("ChatGPT verbunden") },
-            text = { Text(if (status.localPreviewOnly) "Du kannst Modelle auswählen. Der Seitenversand ist gesperrt."
+            text = { Text(if (status.localPreviewOnly) "Die Modellliste ist noch nicht bestätigt. Der Seitenversand ist gesperrt."
                 else "Freigegebene Anfragen nutzen deinen ChatGPT-Tarif. In den ChatGPT-Einstellungen kannst du deine Nutzung verwalten.") },
             confirmButton = { TextButton({ act(AccountAction.DismissWelcome) }) { Text("Weiter") } })
     }
@@ -155,12 +159,6 @@ internal fun TranslationAccountSettings(account: TranslationAccount,commonCatalo
 @Composable
 internal fun BrowserProviderSettings(account:TranslationAccount) {
     val state=account.currentStatus(TranslationProvider.ChatGPT)
-    val ref=state.accountRef
-    val models=state.catalog(SystemClock.elapsedRealtime()).map{it.slug}
-    val external=if(ref!=null && state.eligible(SystemClock.elapsedRealtime()) && models.isNotEmpty())
-        listOf(dev.harw.mobile.AppExternalProvider("chatgpt-plan",ref,"ChatGPT",models,
-            (if(dev.harwbrowse.HarwPageAnalysis.available) dev.harw.mobile.AppProviderRole.entries.toSet()
-             else setOf(dev.harw.mobile.AppProviderRole.TRANSLATION,dev.harw.mobile.AppProviderRole.CHAT)))) else emptyList()
     var runtime by remember {mutableStateOf<Boolean?>(null)}
     LaunchedEffect(Unit){runtime=dev.harwbrowse.HarwPageProvider.runtimeAvailable()}
     @Composable fun accountContent() {
@@ -171,7 +169,10 @@ internal fun BrowserProviderSettings(account:TranslationAccount) {
         }
     }
     when(runtime) {
-        true -> dev.harw.mobile.HarwAppProviderSettings(externalProviders=external) {accountContent()}
+        true -> {
+            accountContent()
+            BrowserRoleSettings(account.owner, state)
+        }
         null -> Text("Harwness-Schnittstelle wird geprüft …")
         false -> {
             Text("Harwness-Schnittstelle auf diesem Gerät nicht verfügbar. Kein Modellversand möglich.",

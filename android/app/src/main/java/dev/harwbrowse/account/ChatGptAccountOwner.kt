@@ -149,6 +149,15 @@ internal class ChatGptAccountOwner(
 
     override fun invalidateReview() = provider.clearSelection()
 
+    override fun pageAssignmentChanged(expectedRevision: Long) {
+        val current = state.value.getValue(chat)
+        // A pending account operation has already retired the prior generation.
+        // A delayed store callback must never revoke a newer session.
+        if (busy || current.revision != expectedRevision) return
+        invalidateReview()
+        state.value = mapOf(chat to current.copy(revision = ++revision))
+    }
+
     override fun isLive(choice: TranslationChoice): Boolean {
         val current = provider.status()
         return !busy && choice.provider == chat && choice.revision == state.value.getValue(chat).revision &&
