@@ -106,4 +106,25 @@ class OriginHistoryPersistenceTest{
         owner.persist(history.snapshot(),owner.clearRequest)
         assertEquals(0,deletes);assertFalse(owner.ready);assertFalse(history.enabled)
     }
+
+    @Test fun pauseSurvivesInterruptionAndFailedVaultWrite()=runBlocking {
+        val visit=OriginVisit("https://reader.invalid",1,100)
+        val disk=OriginHistoryCodec.encode(OriginHistorySnapshot(true,listOf(visit)))
+        var paused=false
+        fun owner(history:OriginHistory)=OriginHistoryPersistence(history,{disk},{emptyList()},
+            {false},{false},recordingPaused={paused},writeRecordingPaused={paused=it;true})
+        val first=OriginHistory()
+        val store=owner(first)
+        store.initialize()
+        assertTrue(first.enabled)
+        store.setRecording(false)
+        assertTrue(paused)
+        for (attemptSave in listOf(false,true)) {
+            if(attemptSave)store.persist(first.snapshot(),store.clearRequest)
+            val reopened=OriginHistory()
+            owner(reopened).initialize()
+            assertFalse(reopened.enabled)
+            assertEquals(listOf(visit),reopened.snapshot().visits)
+        }
+    }
 }
