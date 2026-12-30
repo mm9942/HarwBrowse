@@ -15,7 +15,7 @@ import kotlinx.coroutines.*
 internal class PageTermCheck private constructor(
     private val slot:EngineSlot, private val url:String, private val target:Target,
     private val site:TermSite, private val fresh:()->Boolean, private val elapsed:()->Long,
-    private var terms:List<LocalTerm>
+    private var terms:List<LocalTerm>, private val inventory:Boolean
 ) {
     private var owner:WorldGrant?=null
     private var started=elapsed()
@@ -24,11 +24,18 @@ internal class PageTermCheck private constructor(
     private var closed=false
     private val counts=linkedMapOf<LocalTerm,Pair<Int,Int>>()
 
-    fun start(grant:WorldGrant):Boolean {
-        if(closed || owner!=null || elapsed()-started !in 0L until PageAllowance.DURATION || !fresh() || !WorldPolicy.allowed(grant) || !grant.captureAllowed ||
+    fun start(grant:WorldGrant):Boolean = bind(grant,false)
+
+    // A different user selection is required for a whole native frame.
+    // A direct-API comparison may never be repurposed as a Harw one.
+    fun startDocument(grant:WorldGrant):Boolean = bind(grant,true)
+
+    private fun bind(grant:WorldGrant,document:Boolean):Boolean {
+        val route=if(document) HARW_LOCAL_ROUTE else "https://api.openai.com/v1/responses"
+        if(inventory!=document || grant.loadedDocument!=document || closed || owner!=null || elapsed()-started !in 0L until PageAllowance.DURATION || !fresh() || !WorldPolicy.allowed(grant) || !grant.captureAllowed ||
             !grant.shareWithPage || grant.surface!==slot || grant.url!=url ||
             grant.revision!=slot.revision || grant.origin!=site.origin || grant.memory.binding.source!="und" ||
-            grant.route.target!=target || grant.route.destination.route!="https://api.openai.com/v1/responses" ||
+            grant.route.target!=target || grant.route.destination.route!=route ||
             grant.memory.through!=null || grant.memory.binding.scope!=
                 ScopeStore.Scope("normal",ScopeStore.Kind.Site,grant.origin) ||
             grant.memory.binding.target!=target.code) {
@@ -47,10 +54,33 @@ internal class PageTermCheck private constructor(
         return false
     }
 
+    // An explicit lookup during review is locally scoped to the same manuscript
+    // section as the later comparison. It does not amend the preview, advance
+    // the section or send any stored text to the site, account or API.
+    fun excerptNotes(permit:ArticleApproval,pair:Pair<Document,Preview>):List<LocalTerm> {
+        val grant=permit.initial
+        val (doc,shown)=pair
+        if(!live(grant) || !permit.reviewing(doc,shown) || !grant.directExcerpt() || last!=0 ||
+            inventory || doc.origin!=site.origin || doc.memory!=grant.memory || doc.schema!=1 ||
+            doc.admission.surface!==slot || doc.admission.lease!=grant.navigation ||
+            doc.admission.permit!=grant.permit || grant.revision!=doc.admission.generation ||
+            doc.admission.resolutionStamp!=grant.route.destination.stamp ||
+            doc.segments.size!=shown.rows.size || doc.admission.slots.size!=doc.segments.size ||
+            doc.segments.indices.any { i -> shown.rows[i].text!=doc.segments[i].text ||
+                doc.admission.slots[i].alias!=shown.rows[i].id }) return emptyList()
+        val slots=doc.admission.slots
+        val eligible=doc.segments.filterIndexed { i, segment ->
+            (segment.semantic==Semantic.Prose || segment.semantic==Semantic.Heading) &&
+                slots.count {it.protectedParent==slots[i].protectedParent}==1
+        }
+        return terms.filter { term -> eligible.any {it.text.contains(term.source)} }
+    }
+
     // Called synchronously after both the renderer and the direct permit
     // acknowledged a write. Keep only local row counters, no page text.
     fun acknowledged(grant:WorldGrant,document:Document,change:TextChange,number:Int) {
         if(!live(grant)) return
+        if(inventory) { clear();return }
         val plan=document.admission
         if(number!=last+1 || number !in 1..PageAllowance.MAX ||
             plan.surface!==slot || plan.permit!=grant.permit || plan.frame!="top" || plan.lease!=grant.navigation ||
@@ -83,14 +113,48 @@ internal class PageTermCheck private constructor(
             // Never stitch it into an inferred occurrence.
             val group=plan.slots[i].protectedParent
             if(plan.slots.count {it.protectedParent==group}!=1) return@forEachIndexed
-            for(term in terms) if(segment.text.contains(term.source)) {
-                val (seen,matched)=counts[term] ?: (0 to 0)
-                // A relationship note is context for the reader. Its absence
-                // from a translation says nothing about translation quality.
-                val hit=if(term.kind!="Beziehung" && change.replacement[i].contains(term.value)) 1 else 0
-                counts[term]=(seen+1) to (matched+hit)
-            }
+            compare(segment.text,change.replacement[i])
         }
+    }
+
+    private fun compare(source:String,value:String) {
+        for(term in terms) if(source.contains(term.source)) {
+            val (seen,matched)=counts[term] ?: (0 to 0)
+            // Relationship notes are for the reader, never a required literal.
+            val hit=if(term.kind!="Beziehung" && value.contains(term.value)) 1 else 0
+            counts[term]=(seen+1) to (matched+hit)
+        }
+    }
+
+    fun documentApplied(grant:WorldGrant,frame:RenderIr,receipt:RendererReceipt) {
+        if(!live(grant)) return
+        if(!inventory || last!=0 || frame.surface!=slot.surfaceRef || frame.epoch!=slot.epoch ||
+            frame.revision!=grant.revision || frame.navigation!=grant.navigation ||
+            frame.slots.size !in 1..512) {
+            clear()
+            return
+        }
+        // The immutable RendererPageIr has already validated source identities,
+        // role/group boundaries, order, and all read-back literal values.
+        val confirmed=receipt.observeApplied(grant,frame) { values ->
+            val countsByGroup=frame.slots.groupingBy {it.group}.eachCount()
+            for((i,node) in frame.slots.withIndex()) {
+                if(node.semantic !in setOf(Semantic.Prose,Semantic.Heading) ||
+                    countsByGroup[node.group]!=1) continue
+                compare(node.text,values[i])
+            }
+            last=values.size
+        }
+        if(!confirmed || !live(grant)) clear()
+    }
+
+    fun documentReport(surface:EngineSlot,address:String,confirmed:Int):List<Match>? {
+        val grant=owner ?: return null
+        if(!inventory || surface!==slot || url!=address) {
+            clear()
+            return null
+        }
+        return report(grant,confirmed)
     }
 
     class Match(val term:LocalTerm,val seen:Int,val matched:Int) {
@@ -113,26 +177,28 @@ internal class PageTermCheck private constructor(
 
     companion object {
         fun select(snapshot:LocalTerms.Snapshot,slot:EngineSlot,url:String,target:Target,
-                   fresh:()->Boolean,elapsed:()->Long):PageTermCheck? {
+                   fresh:()->Boolean,elapsed:()->Long,inventory:Boolean=false):PageTermCheck? {
             if(!fresh() || snapshot.revision<=0 || snapshot.rows.size !in 1..128) return null
             val site=snapshot.scope.site ?: return null
             if(!snapshot.scope.valid() || snapshot.section.isBlank() ||
-                site.targetCode!=target.code || !ArticleApproval.eligibleUrl(url,site.origin)) return null
+                site.targetCode!=target.code ||
+                !(if(inventory) ArticleApproval.foregroundEligibleUrl(url,site.origin)
+                  else ArticleApproval.eligibleUrl(url,site.origin))) return null
             val rows=LocalTerms.select(snapshot.rows,snapshot.scope,snapshot.section).filter {
                 it.kind in setOf("Name","Alias","Begriff","Beziehung") &&
                     WorldPolicy.literal(it.source) && WorldPolicy.literal(it.value)
             }
             if(rows.isEmpty()) return null
-            return PageTermCheck(slot,url,target,site,fresh,elapsed,rows)
+            return PageTermCheck(slot,url,target,site,fresh,elapsed,rows,inventory)
         }
     }
 }
 
 @Composable
 internal fun SelectPageTerms(context:Context,slot:EngineSlot,url:String,target:Target,
-                             generation:Any,current:()->Boolean,accept:(PageTermCheck)->Unit) {
+                             generation:Any,current:()->Boolean,inventory:Boolean=false,accept:(PageTermCheck)->Unit) {
     val origin=directOrigin(url) ?: return
-    if(!ArticleApproval.eligibleUrl(url,origin)) return
+    if(!(if(inventory) ArticleApproval.foregroundEligibleUrl(url,origin) else ArticleApproval.eligibleUrl(url,origin))) return
     val site=TermSite(origin,target.code)
     var open by remember {mutableStateOf(false)}
     if(!open) {
@@ -182,7 +248,7 @@ internal fun SelectPageTerms(context:Context,slot:EngineSlot,url:String,target:T
                     }
                     val token=snap.incarnation
                     val check=if(!choice.current(snap)) null else PageTermCheck.select(snap,slot,url,target,
-                        {fresh() && LocalTerms.incarnation===token},SystemClock::elapsedRealtime)
+                        {fresh() && LocalTerms.incarnation===token},SystemClock::elapsedRealtime,inventory)
                     if(check==null) choices=emptyList() else accept(check)
                 } catch(e:CancellationException) {throw e}
                 catch(_:Exception) {choices=emptyList()}

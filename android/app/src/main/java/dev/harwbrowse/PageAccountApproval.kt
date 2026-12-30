@@ -83,6 +83,10 @@ internal class PageRoleConfiguration(private val options: Map<PageAnalysisRole, 
     val executable = options.filterValues { it.blocked == null }.keys.toSet()
     operator fun get(role: PageAnalysisRole) = options[role]
     fun canPrepare(roles: Set<PageAnalysisRole>) = roles.all { it in executable }
+    fun withinProjection(roles: Set<PageAnalysisRole>, visibleOnly:Boolean) =
+        roles.all { role -> options[role]?.choice?.let { choice ->
+            visibleOnly || (choice.accountRef==null && choice.provider!="chatgpt-plan")
+        } == true }
     fun permitsExistingAutoRule() = configured.isEmpty()
 
     fun matches(roles: Set<PageAnalysisRole>, calls: List<AnalysisCall>) =

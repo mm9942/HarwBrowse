@@ -3,6 +3,24 @@ package dev.harwbrowse
 import org.junit.Test
 
 class DirectProfileTest {
+    @Test fun switchingAwayClearsTheDirectSessionAndDoesNotSaveAuthorization() {
+        val defaults=DirectDefaults()
+        check(defaults.route==PageProviderRoute.Shared)
+        defaults.select(PageProviderRoute.Direct)
+        defaults.own="model-1"
+        defaults.pageKey="synthetic-for-this-session"
+        defaults.select(PageProviderRoute.Direct)
+        check(defaults.pageKey.isNotEmpty())
+        val rows=DirectProfile.from(defaults).encode()
+        check(defaults.pageKey !in rows)
+        defaults.select(PageProviderRoute.Account)
+        check(defaults.pageKey.isEmpty())
+        check(defaults.route==PageProviderRoute.Account && !defaults.directReady("chat"))
+        val restored=DirectDefaults()
+        DirectProfile.decode(rows).applyTo(restored)
+        check(restored.route==PageProviderRoute.Shared && restored.pageKey.isEmpty())
+    }
+
     @Test fun chatLinkNeverSerializesEitherModel() {
         val defaults=DirectDefaults()
         defaults.own="private-name"

@@ -62,7 +62,6 @@ private fun TranslationAccount.currentStatus(route:TranslationProvider=provider)
 internal fun TranslationAccountSettings(account: TranslationAccount,commonCatalogue:Boolean=false) {
     val provider = if(commonCatalogue) TranslationProvider.ChatGPT else account.provider
     val status = account.currentStatus(provider)
-    LaunchedEffect(account,commonCatalogue){if(commonCatalogue)account.select(TranslationProvider.ChatGPT)}
     val now = SystemClock.elapsedRealtime()
     fun allowed(action: AccountAction) = status.allows(provider, action, now)
     fun act(action: AccountAction) = account.request(provider, status.revision, action)
@@ -154,6 +153,35 @@ internal fun TranslationAccountSettings(account: TranslationAccount,commonCatalo
     }
 }
 
+/** A page route is a session preference, not an account action. Displaying
+ * a settings screen never starts sign-in, selects a model, or sends text. */
+@Composable
+internal fun PageRoutePicker(defaults:dev.harwbrowse.DirectDefaults, account:TranslationAccount,
+                             onChange:()->Unit) {
+    val state=account.currentStatus(TranslationProvider.ChatGPT)
+    Column(Modifier.fillMaxWidth().selectableGroup()) {
+        dev.harwbrowse.PageProviderRoute.entries.forEach { route ->
+            ChoiceRow(route.label,defaults.route==route,state.canChangeProvider) {
+                if(defaults.route!=route) {
+                    if(route==dev.harwbrowse.PageProviderRoute.Account)account.select(TranslationProvider.ChatGPT)
+                    if(route!=dev.harwbrowse.PageProviderRoute.Account || account.provider==TranslationProvider.ChatGPT) {
+                        account.owner.invalidateReview()
+                        onChange()
+                        defaults.select(route)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AccountPageSettings(account:TranslationAccount) {
+    TranslationAccountSettings(account,commonCatalogue=true)
+    val status=account.currentStatus(TranslationProvider.ChatGPT)
+    if(account.provider==TranslationProvider.ChatGPT) ModelList(account,status)
+}
+
 /** One common role catalogue. The owner supplies only verified model IDs and
  * the device-local opaque account alias; no external credentials cross the SDK. */
 @Composable
@@ -175,7 +203,7 @@ internal fun BrowserProviderSettings(account:TranslationAccount) {
         }
         null -> Text("Harwness-Schnittstelle wird geprüft …")
         false -> {
-            Text("Harwness-Schnittstelle auf diesem Gerät nicht verfügbar. Kein Modellversand möglich.",
+            Text("Harwness ist auf diesem Gerät nicht verfügbar. Über diese Verbindung kann nichts gesendet werden.",
                 style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             accountContent()
         }

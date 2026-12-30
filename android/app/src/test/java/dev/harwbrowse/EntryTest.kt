@@ -34,6 +34,34 @@ class EntryTest {
         icon("Menü")
         click("Chat")
     }
+    @Test fun directPageApiRouteSurvivesClosingSettings() {
+        val models = hasText("Übersetzung und Modelle") and hasClickAction()
+        val direct = hasText("OpenAI API direkt") and hasClickAction()
+        val keyLabel = "API-Schlüssel für diese Sitzung"
+        fun openModels() {
+            settings()
+            ui.onNode(models).performScrollTo().performClick()
+            ui.waitForIdle()
+        }
+        fun checkDirect() {
+            ui.onNode(direct).performScrollTo().assertIsSelected()
+            ui.onAllNodesWithText(keyLabel).assertCountEquals(1)
+            ui.onNodeWithText(keyLabel).performScrollTo().assertIsDisplayed()
+        }
+        openModels()
+        ui.onNode(direct).performScrollTo().assertIsNotSelected().performClick()
+        ui.waitForIdle()
+        checkDirect()
+        icon("Zurück")
+        icon("Zurück")
+        openModels()
+        checkDirect()
+        ui.onNode(hasText("Harwness · Modell für Übersetzung") and hasClickAction())
+            .performScrollTo().performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText(keyLabel).assertDoesNotExist()
+    }
+
     @Test fun conversationsStaySeparate() {
         openChatFromMenu()
         ui.onNode(hasSetTextAction()).performTextInput("Mein Entwurf")

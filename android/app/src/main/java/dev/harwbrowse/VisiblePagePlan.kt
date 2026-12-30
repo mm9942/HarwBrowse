@@ -4,6 +4,9 @@ import android.graphics.Rect
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -34,6 +37,9 @@ internal data class PageWindow(
             val v=tab.view
             if(!v.isShown || !v.hasWindowFocus() || !v.isAttachedToWindow ||
                 v.alpha!=1f || v.width<=0 || v.height<=0) return null
+            val insets=androidx.core.view.ViewCompat.getRootWindowInsets(v) ?: return null
+            val ime=androidx.core.view.WindowInsetsCompat.Type.ime()
+            if(insets.isVisible(ime) || insets.getInsets(ime).bottom!=0) return null
             val rect=Rect()
             if(!v.getLocalVisibleRect(rect) || rect!=Rect(0,0,v.width,v.height)) return null
             val p=IntArray(2)
@@ -85,7 +91,7 @@ internal class VisiblePagePlan private constructor(
             val grant=WorldGrant(UUID.randomUUID().toString(),tab.address,tab.origin,tab.slot,
                 UUID.randomUUID().toString(),tab.slot.revision,memory,route,publicArticle=true,
                 scriptsAllowed=tab.scripts,privacyAllows=tab.currentArticle(tab.address),
-                captureAllowed=true,shareWithPage=true,restoreAllowed=true)
+                captureAllowed=true,shareWithPage=true,restoreAllowed=true,viewport=window.bounds() ?: return null)
             val run=VisiblePagePlan(tab,account,choice,provider,grant,window,now+180000L,status.validUntilElapsedMs)
             if(!tab.bindPlan(run)) { run.close(); return null }
             return run
@@ -124,7 +130,7 @@ internal class VisiblePagePlan private constructor(
     suspend fun capture() {
         check(!submitted && preview==null && current()==grant)
         val bridge=checkNotNull(tab.article)
-        check(transition {bridge.capturePlan(checkNotNull(window.bounds()),it)}==WorldState.Review)
+        check(transition {bridge.capturePlan(checkNotNull(grant.viewport),it)}==WorldState.Review)
         check(tab.article===bridge && current()==grant)
         val shown=checkNotNull(bridge.review())
         check(shown.route==grant.route && shown.count==1 && shown.index==0)
@@ -158,6 +164,13 @@ internal class VisiblePagePlan private constructor(
         provider.clearSelection()
         preview=null
     }
+}
+
+// Stop a tap through a review from focusing a form or changing the page.
+// Back and the labelled close button remain available to accessibility.
+@Composable internal fun BoxScope.ReviewBackdrop(onDismiss:()->Unit) {
+    Box(Modifier.matchParentSize().clickable(interactionSource=remember { MutableInteractionSource() },
+        indication=null,onClick=onDismiss).clearAndSetSemantics {})
 }
 
 // A fixed height keeps the reviewed viewport unchanged while the native
@@ -195,6 +208,7 @@ internal class VisiblePagePlan private constructor(
             }
         }
     }
+    if(active!=null) ReviewBackdrop(::close)
     Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.48f)
         .onGloballyPositioned {
             top=it.positionInWindow().y.toInt()
@@ -207,6 +221,7 @@ internal class VisiblePagePlan private constructor(
                 Text("Ich bestätige, dass die sichtbaren Texte öffentlich sind und ich sie übersetzen lassen darf. Die Vorschau bleibt auf diesem Gerät.")
                 ArticleApproval.siteReviewNotice(tab.address)?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
             } else {
+                if(tab.article?.incomplete==true) Text("Weitere Textstellen bleiben im Original.")
                 Text("Nur diese Texte gehen an ChatGPT. Die Website kann die Übersetzung lesen. Eine Anfrage verbraucht Plankontingent. Es gibt keine garantierte Kostengrenze.")
                 preview.rows.forEachIndexed {i,row -> Text((i+1).toString()+". "+row.text,Modifier.padding(vertical=6.dp))}
             }
@@ -237,7 +252,7 @@ internal class VisiblePagePlan private constructor(
                             }
                         }
                     }
-                },enabled=top>0) {Text(if(preview==null) "Sichtbare Texte prüfen" else "Seite übersetzen")}
+                },enabled=top>0 && WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)==0) {Text(if(preview==null) "Sichtbare Texte prüfen" else "Seite übersetzen")}
             }
             TextButton({close()}) {Text(if(task==null)"Schließen" else "Anhalten")}
         }

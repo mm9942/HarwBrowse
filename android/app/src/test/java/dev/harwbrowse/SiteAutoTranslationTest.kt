@@ -3,16 +3,41 @@ package dev.harwbrowse
 import org.junit.Test
 
 class SiteAutoTranslationTest {
-    private val origin="https://ncode.syosetu.com"
+    private val origin="https://fiction.example.org"
     private val choice=HarwPageChoice("api","model-a")
     private val review=HarwDocumentReview(choice,"https://fixture.invalid",8,2,1000,2048,1)
     private val slot=EngineSlot("tab-a",1,1)
+    @Test fun siteConsentCannotAuthorizeProtectedReaderAutomationEvenAfterUpgrade() {
+        for(restricted in listOf("https://syosetu.com","https://ncode.syosetu.com","https://novel18.syosetu.com",
+                "https://kakuyomu.jp","https://www.kakuyomu.jp")) {
+            val policy=SiteAutoTranslation(restorationPending=true)
+            check(policy.restorePreferences(listOf("$restricted\tde","$origin\ten")))
+            check(!policy.prefers(restricted,Target.Deutsch) && !policy.enabled(restricted))
+            check(!policy.offer(restricted,Target.Deutsch))
+            check(!policy.enable(restricted,Target.Deutsch,review))
+            check(!policy.wants(restricted,Target.Deutsch))
+            check(!policy.reserve(restricted,Target.Deutsch,slot,review))
+            check(policy.preferenceSnapshot()==listOf("$origin\ten"))
+            check(needsExcerpt("$restricted/works/123",choice))
+        }
+    }
+
+    @Test fun leavingTheRouteRetiresEverySiteGrantAndKeepsOnlyIntent() {
+        val policy=SiteAutoTranslation()
+        check(policy.enable(origin,Target.Deutsch,review))
+        val old=checkNotNull(policy.grant(origin))
+        policy.pauseAll()
+        check(!old.live() && policy.prefers(origin,Target.Deutsch))
+        check(!policy.wants(origin,Target.Deutsch) && policy.offer(origin,Target.Deutsch))
+        check(!policy.reserve(origin,Target.Deutsch,slot,review,old))
+    }
+
     @Test fun exactSiteAndRouteAndLanguageOnly() {
         val policy=SiteAutoTranslation()
         check(!policy.wants(origin,Target.Deutsch))
         check(policy.enable(origin,Target.Deutsch,review))
         check(policy.wants(origin,Target.Deutsch))
-        check(!policy.wants("https://syosetu.com",Target.Deutsch))
+        check(!policy.wants("https://example.org",Target.Deutsch))
         check(!policy.wants(origin,Target.English))
         check(!policy.reserve(origin,Target.Deutsch,slot,review.copy(choice=choice.copy(accountRef="other"))))
         check(!policy.reserve(origin,Target.Deutsch,slot,review.copy(endpoint="other")))
@@ -46,13 +71,13 @@ class SiteAutoTranslationTest {
     @Test fun earlyRevocationAndNewChoiceWinOverLateStorageRead() {
         val policy=SiteAutoTranslation(restorationPending=true)
         policy.disable(origin)
-        check(policy.enable("https://kakuyomu.jp",Target.English,review))
-        check(policy.restorePreferences(listOf("$origin\tde","https://kakuyomu.jp\tde")))
+        check(policy.enable("https://other.example.com",Target.English,review))
+        check(policy.restorePreferences(listOf("$origin\tde","https://other.example.com\tde")))
         check(!policy.enabled(origin))
-        check(policy.prefers("https://kakuyomu.jp",Target.English))
-        check(policy.preferenceSnapshot()==listOf("https://kakuyomu.jp\ten"))
-        policy.pauseForReview("https://kakuyomu.jp")
-        check(!policy.offer("https://kakuyomu.jp",Target.English))
+        check(policy.prefers("https://other.example.com",Target.English))
+        check(policy.preferenceSnapshot()==listOf("https://other.example.com\ten"))
+        policy.pauseForReview("https://other.example.com")
+        check(!policy.offer("https://other.example.com",Target.English))
     }
     @Test fun corruptStoredRulesDoNotArmOrOverwriteTheVault() {
         val policy=SiteAutoTranslation(restorationPending=true)
@@ -65,7 +90,7 @@ class SiteAutoTranslationTest {
     }
     @Test fun boundedPageAndSessionBudgetNoReplay() {
         val policy=SiteAutoTranslation()
-        check(!policy.enable("https://ncode.syosetu.com/path",Target.Deutsch,review))
+        check(!policy.enable("$origin/path",Target.Deutsch,review))
         check(policy.enable(origin,Target.Deutsch,review))
         check(!policy.reserve(origin,Target.Deutsch,slot,review.copy(requests=9)))
         check(!policy.reserve(origin,Target.Deutsch,slot,review.copy(reservedOutputTokens=65537)))

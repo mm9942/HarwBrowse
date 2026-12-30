@@ -25,7 +25,7 @@ internal class PageAllowance(
         val valid=active() && pending==null && slot===surface && address==url &&
             route==shown.route && route.limit.requests==1 && route.limit.tokens==2048L &&
             shown.index==0 && shown.count==1 && shown.rows.size in 1..8 &&
-            (shown.rows.size==1 || route.destination.model==ArticleApproval.BATCH_MODEL) &&
+            shown.rows.size<=DirectPageProtocol.width(route.destination.model) &&
             shown.rows.sumOf {it.text.length}<=4096 &&
             digest.matches(Regex("[0-9a-f]{64}")) && digests.size<MAX && digests.add(digest)
         if(!valid) {stop();return false}

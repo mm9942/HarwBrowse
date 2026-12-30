@@ -87,6 +87,21 @@ internal class DocumentLifecycle {
         position = index
     }
 
+    // A History API entry can advance without changing location.href. This
+    // check runs before observe() replaces the previous native position.
+    // A missing position during an active lease is not evidence of continuity.
+    fun displacesCapture(url:String,liveUrl:String?,index:Int,leased:Boolean):Boolean {
+        if(closed || !visible || liveUrl!=url || displayUrl==null) return false
+        if(displayUrl!=url) return true
+        return if(position<0 || index<0) leased else position!=index
+    }
+
+    // A same-document URL can be displayed with its existing origin. It
+    // still needs a fresh, explicitly opened document to authorize capture.
+    fun offersSeparateVisit(url:String,liveUrl:String?,committed:String?):Boolean =
+        !closed && ready && committed==null && displayUrl==url && liveUrl==url &&
+            directOrigin(url)==origin && origin!=null
+
     // History events never create a commit or restore a document grant.
     fun history(url: String, liveUrl: String?, index: Int = -1): Boolean {
         if (closed || liveUrl != url) return false

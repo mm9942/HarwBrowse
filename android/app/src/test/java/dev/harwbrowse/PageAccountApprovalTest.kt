@@ -67,6 +67,11 @@ class PageAccountApprovalTest {
     @Test fun rowLabelsOmitAliasesAndChangedRecipientsInvalidateTheQuote() {
         val role = PageAnalysisRole.Terminology
         val config = PageRoleConfiguration(mapOf(role to PageRoleOption(plan, null)))
+        check(config.withinProjection(setOf(role),true))
+        check(!config.withinProjection(setOf(role),false))
+        val apiRoles=PageRoleConfiguration(mapOf(role to PageRoleOption(api,null)))
+        check(apiRoles.withinProjection(setOf(role),false))
+        check(!PageRoleConfiguration(emptyMap()).withinProjection(setOf(role),true))
         check(config[role]?.label == "ChatGPT · fixture")
         check(PageRoleOption(api, null).label == "api · local")
         val row = AnalysisCall(AnalysisRange(role, 0, 1), plan, PLAN_ANALYSIS_ENDPOINT, 250, 2048)

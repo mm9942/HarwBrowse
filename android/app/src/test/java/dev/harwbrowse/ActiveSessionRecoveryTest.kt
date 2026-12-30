@@ -155,7 +155,30 @@ class ActiveSessionRecoveryTest {
         assertNotNull(first.load());assertTrue(first.save(snap))
         val afterCrash=owner();assertEquals(snap,afterCrash.load())
         val off=ActiveSessionCodec.capture(false,emptyList(),0)
-        assertTrue(afterCrash.save(off));assertEquals(off,owner().load())
+        // A read alone must not discard the pending session. Exercise the same
+        // prepare/install transition as the Activity before changing the option.
+        assertFalse(afterCrash.save(off))
+        assertEquals(snap, ActiveSessionCodec.decode(checkNotNull(disk)))
+        val context=org.robolectric.RuntimeEnvironment.getApplication()
+        var installed:Tab?=null
+        try {
+            val result=afterCrash.retryRestoration(1,
+                create={ row -> Tab(context,false,true,row.scripts,OriginHistory()) },
+                prepare={ tab,row -> tab.prepareRecovered(row) },
+                dispose={ it.dispose() },
+                install={ checkpoint,tabs ->
+                    assertEquals(snap,checkpoint)
+                    val tab=tabs.single()
+                    assertTrue(tab.restoredPending)
+                    assertEquals(snap.tabs.single().url,tab.address)
+                    assertNull(tab.article)
+                    installed=tab
+                    true
+                })
+            assertEquals(ActiveSessionPersistence.RestoreResult.Ready,result)
+            assertNotNull(installed)
+            assertTrue(afterCrash.save(off));assertEquals(off,owner().load())
+        } finally { installed?.dispose() }
         disk=null
         val unreadable=owner();assertNull(unreadable.load());assertFalse(unreadable.save(snap));assertNull(disk)
     }

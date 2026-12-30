@@ -320,12 +320,17 @@ class ArticleApprovalTest {
         var sent=0
         fun preview(id:String)=Preview(route,id,0,1,rows)
         fun send(p:Preview)=owner.bind(Request("op-"+p.digest,p.digest,route,rows),p,
-            "synthetic-key",slot,{true}) {_,_,consume->consume(); sent++; response}.invoke()
+            "synthetic-key",slot,{true}) {_,_,consume->
+                consume()
+                sent++
+                JSONObject(response).put("id","synthetic-$sent").toString()
+            }.invoke()
         val first=preview("section-a")
         val second=preview("section-b")
         check(send(first).outcome==Outcome.Accepted)
         check(runCatching { send(second) }.isFailure)
         check(!owner.acknowledgeWrite(second,1,3))
+        check(!owner.acknowledgeWrite(preview(first.digest),1,3))
         check(owner.acknowledgeWrite(first,1,3))
         check(runCatching { send(first) }.isFailure)
         check(send(second).outcome==Outcome.Accepted)
@@ -334,6 +339,22 @@ class ArticleApprovalTest {
         check(owner.acknowledgeWrite(second,2,6))
         owner.revoke()
         check(runCatching { send(preview("section-c")) }.isFailure && sent==2)
+    }
+
+    @Test fun duplicateProviderReceiptCannotSettleTheNextChapterSection() {
+        val owner=checkNotNull(issue())
+        val route=owner.initial.route
+        val rows=listOf(Literal("n0",text))
+        var calls=0
+        fun call(p:Preview)=owner.bind(Request("op-"+p.digest,p.digest,route,rows),p,
+            "synthetic-key",slot,{true}) {_,_,consume -> consume();calls++;response}
+        val first=Preview(route,"section-a",0,1,rows)
+        val second=Preview(route,"section-b",0,1,rows)
+        check(call(first)().outcome==Outcome.Accepted && owner.acknowledgeWrite(first,1,3))
+        val duplicate=call(second)
+        check(runCatching {duplicate()}.isFailure && calls==2)
+        check(!owner.acknowledgeWrite(second,2,6))
+        check(runCatching {duplicate()}.isFailure && calls==2)
     }
 
     @Test fun uncertainChapterCannotAdvanceOrReplay() {

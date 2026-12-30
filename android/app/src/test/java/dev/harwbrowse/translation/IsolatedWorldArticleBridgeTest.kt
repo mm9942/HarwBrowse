@@ -101,7 +101,10 @@ class IsolatedWorldArticleBridgeTest {
         check(!WorldPolicy.allowed(grant.copy(loadedDocument=true)))
         check(!WorldPolicy.allowed(document.copy(route=document.route.copy(destination=document.route.destination.copy(route=PLAN_ROUTE)))))
         val external=document.copy(route=document.route.copy(destination=document.route.destination.copy(route=PLAN_DOCUMENT_ROUTE)))
-        check(WorldPolicy.allowed(external))
+        check(!WorldPolicy.allowed(external))
+        val visible=external.copy(viewport=PlanBounds.measure(800,500))
+        check(WorldPolicy.allowed(visible))
+        check(!WorldPolicy.matches(visible,external,false))
         check(!WorldPolicy.allowed(external.copy(loadedDocument=false)))
         check(!WorldPolicy.matches(document,external,false))
     }

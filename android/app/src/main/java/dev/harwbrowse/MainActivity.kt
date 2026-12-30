@@ -97,9 +97,12 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         private set
     var sheet by mutableStateOf(false)
     private var autoOffered:EngineSlot?=null
+    // An explicit "open to review" gesture does not spend a remembered
+    // provider rule. Keep redirects and SPA entries manual until a new visit.
+    private var manualDocument=false
     private var autoPending:EngineSlot?=null
     fun requestAutoTranslation():Boolean {
-        if(autoOffered===slot||sheet||article!=null||!pagePrepared)return false
+        if(manualDocument||autoOffered===slot||sheet||article!=null||!pagePrepared||ArticleApproval.requiresForegroundReview(address))return false
         // Model/page capture and native credential access are mutually exclusive.
         if(view.credentials.active!=null&&!checkBroker(view.credentials.invalidate()))return false
         if(!currentArticle(address)||
@@ -194,7 +197,15 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         dropArticle()
         if(showNotice||uncertain)Toast.makeText(context,reason,Toast.LENGTH_LONG).show()
     }
-    fun viewportChanged() { planSession?.moved() }
+    fun viewportChanged() {
+        planSession?.moved()
+        val owner=permission ?: return
+        if(owner.initial.viewport!=null && !owner.halted && article?.state!=WorldState.Applied &&
+            !owner.onScreen(this)) {
+            owner.stopSending()
+            article?.invalidate()
+        }
+    }
     val planTarget get()=planSession?.grant?.route?.target
     val planModel get()=planSession?.grant?.route?.destination?.model
     val planIsHarwLocal get()=planSession?.grant?.route?.destination?.route==HARW_LOCAL_ROUTE
@@ -210,7 +221,17 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     private var expectedPage:String?=null
     private var preparedEpoch:Long?=null
     val pagePrepared get()=standby?.state==WorldState.Ready && preparedEpoch==slot.epoch
+    fun canReviewInNewTab(expected:EngineSlot,url:String):Boolean =
+        sheet && expected===slot && !isPrivate && !closed && !demo && !discarded && !busy &&
+        !failed && networkReady && ready && scripts && view.rendererUsable &&
+        view.credentials.active==null && view.settings.javaScriptEnabled && !view.settings.blockNetworkLoads &&
+        view.isShown && view.hasWindowFocus() && view.certificate!=null && address==url &&
+        document.offersSeparateVisit(url,view.url,committedUrl) && directOrigin(url)==origin &&
+        article==null && permission==null && paired==null && planSession==null &&
+        ArticleApproval.foregroundEligibleUrl(url,origin) && IsolatedWorldArticleBridge.supported()
+
     fun channelProblem(url:String):String {
+        if(canReviewInNewTab(slot,url)) return "Diese Ansicht hat keinen eigenen bestätigten Seitenaufruf."
         if(!currentArticle(url)) return "Die HTTPS-Seite ist noch nicht sicher im Vordergrund bestätigt."
         if(!IsolatedWorldArticleBridge.supported()) {
             val version=runCatching {androidx.webkit.WebViewCompat.getCurrentWebViewPackage(context)?.versionName}
@@ -252,7 +273,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                 it.surface===slot && it.url==target && permission==null &&
                     (it==owner.grant || (owner is BinderPageVisit &&
                         !it.captureAllowed && !it.shareWithPage && WorldPolicy.matches(owner.grant,it,true)))
-            } else permission?.takeIf {it.initial.surface==slot && it.initial.url==target}?.live(slot)
+            } else permission?.takeIf {it.initial.surface===slot && it.initial.url==target && it.onScreen(this)}?.live(slot)
         }
         if(bridge.state!=WorldState.Waiting) return
         standby=bridge
@@ -278,7 +299,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
     fun authorizeArticle(issuer:ArticleApproval):Boolean {
         val grant=issuer.initial
         val bridge=standby ?: return false
-        if(!sheet || !pagePrepared || !currentArticle(grant.url) || grant.surface!=slot ||
+        if(!sheet || !pagePrepared || !currentArticle(grant.url) || grant.surface!==slot || !issuer.onScreen(this) ||
             grant.origin!=origin || article!=null || permission!=null || paired!=null || grant.url!=expectedPage) return false
         permission=issuer
         if(!bridge.bindCurrent(grant,slot)) {
@@ -377,8 +398,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         val owner=planSession ?: return false
         val undo=when(owner) {
             is DocumentUndo -> owner
-            is HarwLocalPagePlan -> DocumentUndo(owner.grant) { slot===it.surface && currentArticle(it.url) }
-            else -> return false
+            is HarwLocalPagePlan, is VisiblePagePlan -> DocumentUndo(owner.grant) { slot===it.surface && currentArticle(it.url) }
         }
         if(!undo.retain(slot,address,committedUrl,bridge.state,bridge.hasConfirmedUndo)) return false
         if(owner!==undo) {
@@ -525,20 +545,23 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                 if(closed || discarded) return
                 if(!demo) {
                     if(closed || discarded || failed || v.url!=url) return
-                    if(address!=url) {
-                        if(!revoke()) return
-                        retireStandby()
-                        committedUrl=null
-                        searchHost.reset()
-                        ready=false
-                        this@Tab.title=""
-                        siteIcon=null
-                    }
                     val index=runCatching {
                         val list=v.copyBackForwardList()
                         list.currentIndex.takeIf { it in 0 until list.size &&
                             list.getItemAtIndex(it)?.url==url && v.url==url } ?: -1
                     }.getOrDefault(-1)
+                    val leased=article!=null || permission!=null || planSession!=null ||
+                        paired!=null || credentials.active!=null || sheet
+                    if(address!=url || document.displacesCapture(url,v.url,index,leased)) {
+                        if(!revoke()) return
+                        retireStandby()
+                        committedUrl=null
+                        undoneSlot=null
+                        searchHost.reset()
+                        ready=false
+                        this@Tab.title=""
+                        siteIcon=null
+                    }
                     if(!document.history(url,v.url,index)) return
                     address=url
                     document.origin?.let {origin=it}
@@ -602,7 +625,11 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
         return navigateDirect(url) { selected() && slot===expected && currentArticle(url) }
     }
 
-    fun tryNavigate(url:String):Boolean = navigateDirect(url,null)
+    fun tryNavigate(url:String,manualReview:Boolean=false):Boolean {
+        val accepted=navigateDirect(url,null)
+        if(accepted) manualDocument=manualReview
+        return accepted
+    }
 
     private fun navigateDirect(url:String,reopening:(()->Boolean)?):Boolean {
         runtime.cancelPendingReload()
@@ -619,7 +646,7 @@ internal class Tab(private val context: Context, val demo: Boolean, private val 
                 }
             }
             invalidateDocument(url)
-            if(reopening==null) preparePage(url)
+            if(reopening==null) preparePage(url) else manualDocument=true
             view.loadUrl(url)
             recoveryUrl=null
             address = url
@@ -1222,14 +1249,14 @@ class MainActivity : ComponentActivity() {
                 if (snapshot == activeSnapshot()) recoveryStore.save(snapshot)
             }
         }
-        fun visit(value:String,newTab:Boolean=false):Boolean {
+        fun visit(value:String,newTab:Boolean=false,manualReview:Boolean=false):Boolean {
             val ticket = dispatch.begin(tab.slot)
             val result = dispatch.submit(ticket,tab.takeIf { it in tabs && !it.discarded }?.slot,
                 value,networkReady,tab.busy,newTab || tab.demo,tabs.size) { url, fresh ->
                 if (!fresh) tab.tryNavigate(url)
                 else {
                     val next = createBrowserTab(false,scripts,tab.isPrivate) ?: return@submit false
-                    if (!next.tryNavigate(url)) { next.dispose(); false }
+                    if (!next.tryNavigate(url,manualReview)) { next.dispose(); false }
                     else {
                         tab.suspendUi()
                         tabs.add(next)
@@ -1375,8 +1402,7 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this,"Die Seite ist noch nicht bereit.",Toast.LENGTH_SHORT).show()
                     else {
                         finding=false
-                        if(tab.view.credentials.active!=null) tab.revoke()
-                        tab.sheet=true
+                        if(tab.view.credentials.active==null || tab.revoke()) tab.sheet=true
                     }
                 }
                 "autofill" -> { dismiss(); tab.credentialStatus(SiteCredential.AUTOFILL) }
@@ -1704,7 +1730,12 @@ class MainActivity : ComponentActivity() {
                             Box(Modifier.align(Alignment.BottomCenter)) { PageFind(tab) {finding=false} }
                         }
                         if(!chat && tab.sheet) key(tab.id,tab.slot) {
-                            ArticleSheet(tab,defaults,session,account,plan,siteAuto=siteAuto,selected={candidate ->
+                            ArticleSheet(tab,defaults,session,account,plan,siteAuto=siteAuto,
+                                openSeparate={source,expected,url ->
+                                    if(tab===source && !chat && page.isEmpty() && !dataOpen && !settings &&
+                                        hasWindowFocus() && source.canReviewInNewTab(expected,url))
+                                        visit(url,newTab=true,manualReview=true)
+                                },selected={candidate ->
                                 tab===candidate && !chat && page.isEmpty() && !dataOpen && !settings && hasWindowFocus()
                             }) {
                                 tab.sheet=false
@@ -1882,15 +1913,30 @@ class MainActivity : ComponentActivity() {
                             open={action("openAndroidCredentialSettings")})
                         "extensions" -> BlockedFeature(Capability.EXTENSIONS)
                         "model" -> {
-                            BrowserProviderSettings(account)
-                            HorizontalDivider()
                             Text("Seitenübersetzung",style=MaterialTheme.typography.titleLarge)
-                            Text(if(HarwPageAnalysis.available)
-                                "Verwendet die zugeordnete Funktion Übersetzung. Eingerichtete Zusatzrollen werden für jede Seite geprüft und separat freigegeben."
-                            else "Verwendet ausschließlich die oben zugeordnete Funktion Übersetzung.",style=MaterialTheme.typography.bodyMedium)
                             TargetLanguagePicker(defaults.target) {defaults.target=it}
-                            Text("Wähle auf der geöffneten Website „Seite übersetzen“. Jede Seite braucht deine Freigabe.")
-                            Text("Geschützte Inhalte und werkübergreifende Glossare werden nicht unterstützt.")
+                            Text("Anbieter für diese Sitzung",style=MaterialTheme.typography.titleMedium)
+                            PageRoutePicker(defaults,account,siteAuto::pauseAll)
+                            HorizontalDivider()
+                            when(defaults.route) {
+                                PageProviderRoute.Shared -> {
+                                    BrowserProviderSettings(account)
+                                    Text(if(HarwPageAnalysis.available)
+                                        "Je Funktion gilt das gewählte Modell. Zusatzrollen gibst du einzeln für die aktuelle Seite frei."
+                                    else "Für Seiten gilt das Modell der Funktion Übersetzung.")
+                                }
+                                PageProviderRoute.Account -> {
+                                    AccountPageSettings(account)
+                                    Text("Du prüfst die sichtbaren Texte vor dem Senden. Nur ein freigegebenes Konto mit bestätigtem Modell kann sie übersetzen.")
+                                }
+                                PageProviderRoute.Direct -> {
+                                    Text("Direkt an api.openai.com. Es gilt der Tarif deines API-Projekts. Ein Anbieterwechsel entfernt den Sitzungsschlüssel.")
+                                    DirectPreferences(defaults,session)
+                                    PageProviderSettings(defaults,window)
+                                    DirectProfileActions(applicationContext,defaults)
+                                }
+                            }
+                            Text("Öffne die Website und wähle im Menü „Seite übersetzen“. Bei einem Ausfall wechselt der Browser keinen Anbieter.")
                             if(BuildConfig.DEBUG) {
                                 MenuRow("edit","Beispielmodell") {settings=true}
                                 MenuRow("browser","Lokales Beispiel öffnen",scripts && tabs.size<8 && !tab.busy) {

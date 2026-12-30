@@ -63,6 +63,12 @@ internal fun browserContentInsets(safeDrawing:WindowInsets,displayCutout:WindowI
     }
 }
 
+internal enum class PageProviderRoute(val label:String) {
+    Shared("Harwness · Modell für Übersetzung"),
+    Account("ChatGPT · sichtbarer Ausschnitt"),
+    Direct("OpenAI API direkt")
+}
+
 internal class DirectDefaults(private val preferences:android.content.SharedPreferences?=null) {
     // The global output language alone is a harmless app-private preference.
     // No source language, URL, text, provider credential or approval is stored.
@@ -79,7 +85,16 @@ internal class DirectDefaults(private val preferences:android.content.SharedPref
             preferences?.let {TargetPreference.write(it,value)}
         }
     // Explicit route selection; never fall back to another provider.
-    var useHarwProvider by mutableStateOf(true)
+    var route by mutableStateOf(PageProviderRoute.Shared)
+        private set
+    val useHarwProvider get()=route==PageProviderRoute.Shared
+    fun select(route:PageProviderRoute) {
+        if(route==this.route)return
+        if(this.route==PageProviderRoute.Direct) pageKey=""
+        this.route=route
+    }
+    fun directReady(chat:String)=route==PageProviderRoute.Direct &&
+        ArticleApproval.validKey(pageKey) && ArticleApproval.validModel(resolve(chat))
     fun resolve(chat:String):String = if(linkChat) chat else own
 }
 

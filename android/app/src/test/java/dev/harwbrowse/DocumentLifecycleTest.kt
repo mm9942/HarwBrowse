@@ -177,6 +177,48 @@ class DocumentLifecycleTest {
         assertFalse(page.ready)
     }
 
+    @Test fun identicalUrlMovingToANewPositionDisplacesTheCurrentLease() {
+        assertTrue(page.start(first))
+        assertTrue(page.history(first,first,7))
+        assertEquals("https://example.invalid:8443",page.commit(first,first))
+        assertTrue(page.finish(first,first))
+        assertFalse(page.displacesCapture(first,first,7,true))
+        assertTrue(page.displacesCapture(first,first,8,true))
+        assertTrue(page.displacesCapture(first,first,8,false))
+        assertFalse(page.displacesCapture(first,second,8,true))
+        assertTrue(page.history(first,first,8))
+        assertFalse(page.displacesCapture(first,first,8,true))
+        assertTrue(page.displacesCapture(first,first,7,true))
+    }
+
+    @Test fun unknownHistoryPositionIsNeverEvidenceForAnActiveGrant() {
+        assertTrue(page.start(first))
+        assertEquals("https://example.invalid:8443",page.commit(first,first))
+        assertTrue(page.finish(first,first))
+        assertFalse(page.displacesCapture(first,first,5,false))
+        assertTrue(page.displacesCapture(first,first,5,true))
+        assertTrue(page.history(first,first,5))
+        assertTrue(page.displacesCapture(first,first,-1,true))
+        assertFalse(page.displacesCapture(first,first,-1,false))
+    }
+
+    @Test fun displayReadyIsNotACommitOrPermissionToReadAnSpaTarget() {
+        val route="https://example.invalid:8443/part"
+        assertTrue(page.start(first))
+        assertFalse(page.offersSeparateVisit(first,first,null))
+        assertEquals("https://example.invalid:8443",page.commit(first,first))
+        assertTrue(page.finish(first,first))
+        assertFalse(page.offersSeparateVisit(first,first,first))
+        assertTrue(page.displacesCapture(route,route,8,true))
+        assertTrue(page.history(route,route,8))
+        assertTrue(page.offersSeparateVisit(route,route,null))
+        assertNull(page.commit(route,route))
+        assertFalse(page.offersSeparateVisit(route,first,null))
+        assertFalse(page.offersSeparateVisit(second,second,null))
+        page.close()
+        assertFalse(page.offersSeparateVisit(route,route,null))
+    }
+
     @Test fun duplicateHistoryUrlStillRequiresExplicitTraversalToAnotherPosition() {
         page.start(first)
         page.history(first, first, 0)

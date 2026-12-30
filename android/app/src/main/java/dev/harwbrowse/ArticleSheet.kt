@@ -24,10 +24,12 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         onDispose { if(!already) window.clearFlags(secure) }
     }
     Text("OpenAI für Webseiten",style=MaterialTheme.typography.titleMedium)
-    if(!defaults.linkChat) MenuRow("translate","Modell für mehrere Textblöcke wählen") {
-        defaults.own=ArticleApproval.BATCH_MODEL
+    if(!defaults.linkChat) MenuRow("translate","GPT-6 Luna für mehrere Textstellen wählen") {
+        defaults.own=DirectPageProtocol.STRUCTURED
     }
-    if(defaults.linkChat || (defaults.own.isNotBlank() && defaults.own!=ArticleApproval.BATCH_MODEL)) {
+    if(defaults.own==DirectPageProtocol.LEGACY && !defaults.linkChat)
+        Text("GPT-4.1 mini wird laut Anbieter am 14. Januar 2027 abgeschaltet. Wähle bei Bedarf selbst ein anderes Modell.")
+    if(defaults.linkChat || (defaults.own.isNotBlank() && DirectPageProtocol.width(defaults.own)==1)) {
         Text("Für Einzeltexte muss die Modell-ID genau mit der API-Antwort übereinstimmen. Bei einem Alias kann die Anfrage kostenpflichtig sein, obwohl die App das Ergebnis verwirft.")
     }
     SessionKey(defaults.pageKey,{defaults.pageKey=it.take(512)},"API-Schlüssel für diese Sitzung")
@@ -39,7 +41,9 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
 // consent fence. The page remains in the layout throughout read, apply and undo.
 @Composable internal fun BoxScope.ArticleSheet(
     tab:Tab, defaults:DirectDefaults, session:Session, account:TranslationAccount, provider:ChatGptProvider,
-    siteAuto:SiteAutoTranslation?=null, selected:(Tab)->Boolean={false}, settings:()->Unit
+    siteAuto:SiteAutoTranslation?=null, openSeparate:(Tab,EngineSlot,String)->Unit,
+    selected:(Tab)->Boolean={false},
+    directTransport:(String,String,()->Unit)->String=Standalone::guardedPost, settings:()->Unit
 ) {
     val url=remember {tab.address}
     val slot=remember {tab.slot}
@@ -55,14 +59,14 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     val commands=(visit as? ControlledPageVisit)?.commands
     val activeVisit=tab.pairedRunning
     val localMode=defaults.useHarwProvider
-    val direct=!localMode && account.provider==TranslationProvider.OpenAiApi
-    val connected=direct && ArticleApproval.validKey(defaults.pageKey) && ArticleApproval.validModel(model)
+    val direct=defaults.route==PageProviderRoute.Direct
+    val connected=defaults.directReady(session.model)
     val planChoice=account.choiceOrNull()?.takeIf {
-        !localMode &&
+        defaults.route==PageProviderRoute.Account &&
         it.provider==TranslationProvider.ChatGPT && provider.status().canTranslate
     }
     val termGeneration=LocalTerms.lookupGeneration
-    var terms by remember(tab,slot,url,target,direct,model,termGeneration) {mutableStateOf<PageTermCheck?>(null)}
+    var terms by remember(tab,slot,url,target,defaults.route,model,termGeneration) {mutableStateOf<PageTermCheck?>(null)}
     val selectedTerms=terms
     DisposableEffect(selectedTerms) {
         onDispose {selectedTerms?.clear()}
@@ -76,6 +80,10 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     var localLoading by remember {mutableStateOf(true)}
     var localRuntimeReady by remember {mutableStateOf(false)}
     var requestedLocal by remember {mutableStateOf<HarwPageChoice?>(null)}
+    var preferExcerpt by remember(tab,slot) {mutableStateOf(false)}
+    var excerpt by remember(tab,slot) {mutableStateOf(false)}
+    val mustReview=ArticleApproval.requiresForegroundReview(url) || localChoice?.let {needsExcerpt(url,it)}==true
+    val visibleOnly=mustReview || preferExcerpt
     val autoRequested=remember(tab,slot){tab.takeAutoTranslation()}
     var automatic by remember {mutableStateOf<SiteAutoTranslation.Grant?>(null)}
     var enableAuto by remember(origin,target) {mutableStateOf(siteAuto?.prefers(origin,target)==true)}
@@ -94,7 +102,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             externalStatus.models.any{it.slug==choice.model})
     LaunchedEffect(autoRequested,localLoading,localChoice,localMode,tab.pagePrepared) {
         val choice=localChoice
-        if(autoRequested&&localMode&&!localLoading&&choice!=null&&available(choice)&&
+        if(autoRequested&&localMode&&!localLoading&&choice!=null&&!visibleOnly&&available(choice)&&
             siteAuto?.prefers(origin,target)==true&&selected(tab)&&tab.slot===slot&&
             tab.currentArticle(url)&&tab.pagePrepared&&tab.article==null) {
             automatic=siteAuto.grant(origin)?.takeIf {siteAuto.matches(origin,target,choice)}
@@ -119,6 +127,8 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     }
     DisposableEffect(tab) {
         tab.view.clearFocus()
+        tab.view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(tab.view.windowToken,0)
         val tree=tab.view.viewTreeObserver
         val listener=android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
             if(!focused) tab.suspendUi()
@@ -142,8 +152,11 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         return
     }
     requestedLocal?.let { choice ->
-        HarwLocalPagePanel(tab,choice,target,::hide,provider,siteAuto,automatic,enableAuto,
-            accountOwner=account.owner,openModels=settings)
+        HarwLocalPagePanel(tab,choice,target,::hide,provider,
+            if(visibleOnly)null else siteAuto,if(visibleOnly)null else automatic,enableAuto&&!visibleOnly,
+            accountOwner=account.owner,openModels=settings,excerpt=visibleOnly,
+            localCheck=selectedTerms?.takeIf { automatic==null && choice.accountRef==null },
+            onComparison={ requestedLocal=null;automatic=null })
         return
     }
     val reviewedChoice=requested
@@ -151,13 +164,28 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         VisiblePlanPanel(tab,account,reviewedChoice,provider,target,::hide)
         return
     }
+    if(excerpt) {
+        DirectExcerptPanel(tab,slot,url,origin,model,target,defaults.pageKey,selectedTerms,directTransport,
+            current={ key ->
+                selected(tab) && tab.sheet && tab.slot===slot && tab.address==url && defaults.target==target &&
+                    defaults.route==PageProviderRoute.Direct && defaults.pageKey==key &&
+                    defaults.directReady(session.model) && defaults.resolve(session.model)==model
+            }, dismiss=::hide, finished={message,compared ->
+                if(!compared) dropTerms()
+                status=message
+                excerpt=false
+            })
+        return
+    }
     fun approvePage() {
-        if(tab.paired!=null || tab.pairedRunning) return
+        if(tab.paired!=null || tab.pairedRunning || !selected(tab) || !tab.sheet ||
+            tab.slot!==slot || tab.address!=url || defaults.target!=target) return
         if(localMode) {
             val native=localChoice?.takeIf(::available) ?: return
             if(bridge==null && !inProgress && tab.pagePrepared && tab.slot===slot && tab.address==url &&
                 tab.currentArticle(url) && ArticleApproval.foregroundEligibleUrl(url,origin)) {
-                dropTerms(); automatic=null; enableAuto=enableAuto||siteAuto?.prefers(origin,target)==true; requestedLocal=native
+                if(native.accountRef!=null) dropTerms()
+                automatic=null; enableAuto=enableAuto||siteAuto?.prefers(origin,target)==true; requestedLocal=native
             }
             return
         }
@@ -165,9 +193,13 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             requested=planChoice
             return
         }
-        if(account.provider!=TranslationProvider.OpenAiApi || running!=null || tab.slot!==slot || tab.address!=url || tab.article!=null) return
+        if(!defaults.directReady(session.model) || running!=null || tab.slot!==slot || tab.address!=url || tab.article!=null) return
         val key=defaults.pageKey
         if(!ArticleApproval.validKey(key) || defaults.resolve(session.model)!=model) return
+        if(preferExcerpt) {
+            if(tab.pagePrepared && tab.currentArticle(url) && ArticleApproval.eligibleUrl(url,origin)) excerpt=true
+            return
+        }
         val permit=ArticleApproval.issue(slot,url,origin,model,target,true,tab.scripts,tab.currentArticle(url),true)
         if(permit==null || !tab.authorizeArticle(permit)) {
             permit?.revoke()
@@ -176,8 +208,9 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         }
         val live=checkNotNull(tab.article)
         val run=PageRun(tab,live,permit,key,{
-            account.provider==TranslationProvider.OpenAiApi && defaults.pageKey==key && defaults.resolve(session.model)==model
-        })
+            defaults.route==PageProviderRoute.Direct && defaults.target==target && selected(tab) &&
+                defaults.pageKey==key && defaults.resolve(session.model)==model
+        },directTransport)
         val localCheck=terms?.takeIf { it.start(permit.initial) }
         if(localCheck==null) dropTerms()
         running=run
@@ -188,18 +221,8 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 if(running===run) {
                     val sections=live.sections
                     if(live.state!=WorldState.Applied || sections==0) dropTerms()
-                    status=when(outcome) {
-                        PageRunOutcome.NoEligibleText -> "Keine geeigneten Texte gefunden."
-                        PageRunOutcome.Applied -> "Übersetzte Abschnitte · $sections"
-                        PageRunOutcome.RequestLimitReached ->
-                            "Anfragelimit erreicht. $sections Abschnitte übersetzt. Weitere Texte bleiben im Original."
-                        PageRunOutcome.ReviewWindowExpired ->
-                            "Seitenfreigabe abgelaufen. $sections Abschnitte übersetzt. Weitere Texte bleiben im Original."
-                        PageRunOutcome.MoreTextUnavailable ->
-                            "$sections Abschnitte übersetzt. Weitere Texte waren in dieser Ansicht nicht zugänglich."
-                        PageRunOutcome.Interrupted ->
-                            "Seitenfreigabe beendet. Bestätigte Abschnitte · $sections. Bereits gesendete Anfragen können Kosten verursachen."
-                    }
+                    status=permit.notice(live.confirmedTextCount,live.changedTextCount)
+                        ?: outcome.notice(live.confirmedTextCount,live.changedTextCount,sections)
                     if(outcome==PageRunOutcome.NoEligibleText)
                         android.widget.Toast.makeText(tab.view.context,status,android.widget.Toast.LENGTH_LONG).show()
                 }
@@ -223,10 +246,10 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         !(if(localMode || planChoice!=null) ArticleApproval.foregroundEligibleUrl(url,origin)
             else ArticleApproval.eligibleUrl(url,origin)) -> ArticleApproval.unavailableReason(url,origin)
         localMode && localLoading -> "Modell wird geprüft …"
-        localMode && !localRuntimeReady -> "Harwness-Schnittstelle auf diesem Gerät nicht verfügbar. Kein Modellversand möglich."
+        localMode && !localRuntimeReady -> "Harwness ist hier nicht verfügbar. Wähle in den Einstellungen einen eingerichteten Seitenanbieter."
         localMode && localChoice==null -> "Wähle unter Modelle → Übersetzung einen verfügbaren Anbieter und ein Modell."
         localMode && localChoice?.let{!available(it)}==true -> "Das zugeordnete ChatGPT-Konto oder Modell ist nicht mehr verfügbar. Verbindung und Modelle prüfen."
-        !localMode && !direct && planChoice==null -> "Keine Freigabe für den Seitenversand über diesen Anbieter."
+        !localMode && !direct && planChoice==null -> "ChatGPT benötigt eine bestätigte Verbindung und ein freigegebenes Modell."
         direct && !connected -> "Zugang und Modell in den Einstellungen auswählen."
         bridge==null && (!tab.pagePrepared || !tab.currentArticle(url)) ->
             tab.channelProblem(url)
@@ -254,7 +277,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 TranslationJobState.Completed -> "Ergebnis und Seite werden geprüft"
                 null -> "Abschnitt wird geprüft"
             }
-            "$message · ${bridge?.sections ?: 0} Abschnitte übersetzt"
+            "$message · "+pageTextCoverage(bridge?.confirmedTextCount ?: 0,bridge?.changedTextCount ?: 0)
         }
         inProgress -> status
         bridge?.state==WorldState.Applying -> "Die Änderung auf der Seite wird noch bestätigt …"
@@ -262,12 +285,16 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             "Die Seitenprüfung wird abgeschlossen …"
         original -> "Das Original ist wieder sichtbar. Für eine neue Übersetzung öffne die Seite erneut. Eingaben können verloren gehen. Du entscheidest danach neu über die Übersetzung."
         reloadable -> "Angehalten. Kosten sind möglich. Erneutes Öffnen kann Eingaben verwerfen und startet keine Übersetzung."
-        bridge!=null -> status.ifBlank {if(applied) "Übersetzte Abschnitte · "+bridge.sections else "Keine weitere Übertragung."}
+        bridge!=null -> haltedPermit?.notice(bridge.confirmedTextCount,bridge.changedTextCount)
+            ?: status.ifBlank { if(applied) {
+                pageTextCoverage(bridge.confirmedTextCount,bridge.changedTextCount)+
+                    if(bridge.incomplete)" Weitere Texte bleiben im Original." else ""
+            } else "Keine weitere Übertragung." }
         else -> null
     }
-    val grouping=if(model==ArticleApproval.BATCH_MODEL)
+    val grouping=if(DirectPageProtocol.width(model)>1)
         " Zusammengehörige Textteile werden innerhalb der Anfrage gruppiert." else ""
-    val estimate=if(model==ArticleApproval.BATCH_MODEL) " Schätzung bis 0,43 USD je Anfrage zum hinterlegten Tarif, keine garantierte Preisgrenze." else ""
+    val estimate=directEstimate(model)
     val displayedProvider=when {
         visit!=null -> visit.grant.route.destination.model.takeIf { ArticleApproval.validModel(it) }
             ?.let { "Harw · $it" } ?: "Harw"
@@ -275,7 +302,8 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         tab.permission!=null -> "OpenAI · "+tab.permission?.initial?.route?.destination?.model
         localMode -> localChoice?.let {if(it.accountRef==null)"Harwness · ${it.provider} / ${it.model}" else "ChatGPT · ${it.model}"}
         planChoice!=null -> "ChatGPT · "+planChoice.model
-        connected -> "OpenAI · "+model
+        direct -> if(connected) "OpenAI · "+model else "OpenAI API direkt"
+        defaults.route==PageProviderRoute.Account -> "ChatGPT · Konto und Modell"
         else -> null
     }
     LaunchedEffect(selectedTerms,bridge) {
@@ -284,14 +312,17 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             if(terms===selectedTerms) dropTerms()
         }
     }
+    val mayCompareDocument=localMode && localChoice?.let { it.accountRef==null && it.provider!="chatgpt-plan" }==true
     val localMenu:(@Composable ()->Unit)?=when {
-        !direct || visit!=null || tab.planModel!=null || slot!==tab.slot || tab.address!=url -> null
+        (!direct && !mayCompareDocument) || visit!=null || slot!==tab.slot || tab.address!=url -> null
         bridge==null && unavailable==null && !inProgress && selectedTerms==null -> ({
-            key(tab,slot,url,target,model,termGeneration) {
+            key(tab,slot,url,target,model,defaults.route,termGeneration) {
                 SelectPageTerms(tab.view.context.applicationContext,slot,url,target,termGeneration,
-                    current={selected(tab) && tab.sheet && tab.slot===slot && tab.currentArticle(url)}) { chosen ->
+                    current={selected(tab) && tab.sheet && tab.slot===slot && tab.currentArticle(url) &&
+                        defaults.target==target && (if(mayCompareDocument)defaults.useHarwProvider else defaults.route==PageProviderRoute.Direct)},
+                    inventory=mayCompareDocument) { chosen ->
                     if(tab.sheet && tab.slot===slot && tab.address==url && tab.article==null &&
-                        account.provider==TranslationProvider.OpenAiApi && running==null &&
+                        (if(mayCompareDocument)defaults.useHarwProvider else defaults.route==PageProviderRoute.Direct) && running==null &&
                         LocalTerms.lookupGeneration===termGeneration) terms=chosen
                     else chosen.clear()
                 }
@@ -301,11 +332,12 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         bridge==null -> ({
             TextButton({dropTerms()}) {Text("Lokaler Glossarvergleich ausgewählt · Entfernen")}
         })
-        !inProgress && applied && bridge?.state==WorldState.Applied && haltedPermit!=null &&
-            tab.currentArticle(url) && haltedPermit.halted -> ({
-            val matches=selectedTerms?.report(haltedPermit.initial,bridge.sections)
+        !inProgress && applied && bridge?.state==WorldState.Applied && tab.currentArticle(url) &&
+            ((direct && haltedPermit?.halted==true) || (mayCompareDocument && tab.planIsHarwLocal)) -> ({
+            val matches=if(mayCompareDocument) selectedTerms.documentReport(slot,url,bridge.confirmedTextCount)
+                else haltedPermit?.let {selectedTerms.report(it.initial,bridge.sections)}
             if(matches!=null) {
-                Text("Lokaler Wortlautvergleich · einzelne Textstellen",style=MaterialTheme.typography.titleSmall)
+                Text("Lokaler Vergleich · bestätigte Textstellen ohne verknüpfte Gruppen",style=MaterialTheme.typography.titleSmall)
                 if(matches.isEmpty()) Text("Keine passenden Begriffe in den geprüften Textstellen.")
                 for(match in matches) {
                     Text(match.description())
@@ -338,10 +370,20 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 else bridge.restoreEarlier(finished)
             }
         }) else null,
-        reviewLabel=if(localMode) "Ganze Seite vorbereiten" else if(planChoice!=null) "Ausschnitt wählen" else null,
-        directConsent=if(localMode || planChoice!=null) null else "Ich darf die geladenen öffentlichen Texte und Menüs auch außerhalb des Bildschirms an OpenAI senden.$grouping Die Website sieht die Übersetzung. Für diese Seite bis zu 3 Minuten, höchstens 8 Anfragen mit je 2.048 Ausgabetoken."+estimate,
+        reviewLabel=if(localMode) (if(visibleOnly)"Ausschnitt prüfen" else "Ganze Seite vorbereiten")
+            else if(planChoice!=null) "Ausschnitt wählen"
+            else if(direct && preferExcerpt) "Lesetext lokal prüfen" else null,
+        directConsent=if(localMode || planChoice!=null) null else if(preferExcerpt)
+            "Ich darf den sichtbaren öffentlichen Lesetext prüfen. Die Vorschau bleibt auf diesem Gerät. Erst nach Bestätigung geht genau dieser Ausschnitt an OpenAI."
+            else "Ich darf die geladenen öffentlichen Texte und Menüs auch außerhalb des Bildschirms an OpenAI senden.$grouping Die Website sieht die Übersetzung. Für diese Seite bis zu 3 Minuten, höchstens 8 Anfragen mit je 2.048 Ausgabetoken."+estimate,
         directStatus=display,stopDirect=if(inProgress) ::stop else null,
         jobMenu=if(!activeVisit || visit==null) ({
+            if(bridge==null && !inProgress && tab.canReviewInNewTab(slot,url)) {
+                Text("Die aktuelle Adresse wird separat aufgerufen. Dieser Tab bleibt erhalten. Über eine Übersetzung entscheidest du danach.",style=MaterialTheme.typography.bodySmall)
+                TextButton({
+                    if(selected(tab) && tab.canReviewInNewTab(slot,url))openSeparate(tab,slot,url)
+                },Modifier.fillMaxWidth()) {Text("Adresse in neuem Tab prüfen")}
+            }
             if(bridge==null && !inProgress && tab.canRetryChannel(slot,url)) {
                 TextButton({
                     if(!tab.retryChannel(slot,url) {selected(tab)})
@@ -349,7 +391,21 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 },Modifier.fillMaxWidth()) {Text("Seite für Übersetzung neu öffnen")}
                 Text("Ein erneutes Öffnen verwirft eventuell Seiteneingaben. Es sendet keine Übersetzungsanfrage.",style=MaterialTheme.typography.bodySmall)
             }
-            if(localMode&&siteAuto!=null&&tab.permission==null&&tab.paired==null) {
+            if(direct && connected && unavailable==null && bridge==null && !inProgress) {
+                PreferenceSwitch("Nur sichtbaren Lesetext prüfen",preferExcerpt) { preferExcerpt=it }
+            }
+            if(localMode && !localLoading && localChoice!=null && bridge==null && !inProgress) {
+                if(mustReview) {
+                    ArticleApproval.siteReviewNotice(url)?.let {Text(it,style=MaterialTheme.typography.bodySmall)}
+                    Text("Nur die sichtbaren Textstellen werden lokal zur Freigabe angezeigt.",style=MaterialTheme.typography.bodySmall)
+                } else {
+                    PreferenceSwitch("Nur sichtbaren Ausschnitt prüfen",preferExcerpt) { checked ->
+                        preferExcerpt=checked
+                        if(checked) { enableAuto=false;siteAuto?.pauseForReview(origin) }
+                    }
+                }
+            }
+            if(localMode&&!visibleOnly&&siteAuto!=null&&tab.permission==null&&tab.paired==null) {
                 Row(Modifier.fillMaxWidth().padding(end=4.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Diese Website immer übersetzen",style=MaterialTheme.typography.titleSmall)
@@ -403,7 +459,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
                 }
             }
         }),
-        providerMenu=if(localMode || visit!=null || direct || planChoice!=null) null else ({ CompactTranslationRoute(account,true,settings) }))
+        providerMenu=null)
 }
 
 // Pending or uncertain renderer writes must settle. Already applied sections retain undo.

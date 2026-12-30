@@ -93,6 +93,22 @@ class VisiblePagePlanTest {
             route=base.route.copy(destination=base.route.destination.copy(route=route)))
     }
 
+    @Test fun appliedVisibleExcerptRemainsUndoableOnlyOnTheSameCommittedSurface() {
+        val applied=documentGrant(PLAN_ROUTE).copy(loadedDocument=false,viewport=PlanBounds.measure(900,450))
+        var active=false
+        val undo=DocumentUndo(applied) {active}
+        check(undo.retain(slot,applied.url,applied.url,WorldState.Applied,true))
+        check(undo.current()==null)
+        active=true
+        val restore=checkNotNull(undo.current())
+        check(WorldPolicy.matches(applied,restore,true))
+        check(!WorldPolicy.matches(applied,restore,false))
+        check(!undo.retain(slot.copy(),applied.url,applied.url,WorldState.Applied,true))
+        check(undo.current()==null)
+        check(!DocumentUndo(applied.copy(viewport=null)){true}
+            .retain(slot,applied.url,applied.url,WorldState.Applied,true))
+    }
+
     @Test fun wholePageUndoSurvivesRepeatedSuspensionWithoutProviderAuthority() {
         for(route in listOf(HARW_LOCAL_ROUTE,PLAN_DOCUMENT_ROUTE)) {
             val applied=documentGrant(route)

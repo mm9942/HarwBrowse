@@ -10,7 +10,7 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class SiteAutoTranslationConsentTest {
-    private val origin = "https://ncode.syosetu.com"
+    private val origin = "https://fiction.example.org"
     private val slot = EngineSlot("tab-a", 1, 1)
     private val plan = HarwPageChoice("chatgpt-plan", "model-a", "a".repeat(64))
     private val review = HarwDocumentReview(plan, PLAN_ANALYSIS_ENDPOINT, 8, 2, 1000, 2048)
@@ -22,6 +22,13 @@ class SiteAutoTranslationConsentTest {
     private var account: AccountStatus? = provider.accountSnapshot(7L, true, true)
     private fun approval(key: Any = ownerKey) =
         PageAccountApproval({ provider }, { account }, SystemClock::elapsedRealtime, key)
+
+    @Test fun evenALiveAccountCannotSkipPerPageReaderReview() {
+        for (restricted in listOf("https://ncode.syosetu.com","https://kakuyomu.jp")) {
+            check(!policy.enable(restricted,target,review,approval()))
+            check(!policy.canReserve(restricted,target,slot,review,null,approval()))
+        }
+    }
 
     @Test fun externalRouteRequiresBothRevisionsAndTheSameAccountOwner() {
         check(!policy.enable(origin, target, review))
@@ -73,7 +80,7 @@ class SiteAutoTranslationConsentTest {
     }
 
     @Test fun providerRejectionOnlyRetiresMatchingGrantsThatExistedAtDispatch() {
-        val other = "https://kakuyomu.jp"
+        val other = "https://other.example.com"
         val renewed = "https://example.org"
         val independent = "https://example.com"
         val unrelated = "https://example.net"

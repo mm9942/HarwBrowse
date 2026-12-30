@@ -32,7 +32,10 @@ internal data class WorldGrant(
     val permit: String, val revision: Long, val memory: ScopeStore.Key, val route: TranslationRoute,
     val publicArticle: Boolean, val scriptsAllowed: Boolean, val privacyAllows: Boolean,
     val captureAllowed: Boolean, val shareWithPage: Boolean, val restoreAllowed: Boolean,
-    val loadedDocument: Boolean = false
+    // A compiled inventory may be restricted to the measured, unobscured
+    // window. This is part of the signed-off capture identity, not a hint.
+    val loadedDocument: Boolean = false,
+    val viewport: PlanBounds? = null
 )
 
 internal enum class WorldState { NativePanel, Checking, Waiting, Ready, Reading, Review, Applying,
@@ -49,9 +52,15 @@ internal object WorldPolicy {
             g.navigation.isBlank() || g.permit.isBlank() || g.revision < 0 ||
             g.surface.surfaceRef.isBlank() || g.url.length !in 1..2048 ||
             directOrigin(g.url) != g.origin) return false
-        return (!g.loadedDocument || wholeDocumentRoute(g.route.destination.route)) &&
-            (g.route.destination.route!=PLAN_DOCUMENT_ROUTE || g.loadedDocument) &&
-            dev.harwbrowse.ArticleApproval.eligibleForRoute(g.url,g.origin,g.route.destination.route)
+        val route = g.route.destination.route
+        if (g.viewport != null && !foregroundLiteralRoute(route) && !g.directExcerpt()) return false
+        if (g.loadedDocument && !wholeDocumentRoute(route)) return false
+        if (route == PLAN_DOCUMENT_ROUTE && !g.loadedDocument) return false
+        // Only a local undo can keep an old, wider capture. A plan account
+        // never borrows the loaded-page authority of an API-key route.
+        if (g.captureAllowed && g.loadedDocument && g.viewport == null &&
+            (route == PLAN_DOCUMENT_ROUTE || dev.harwbrowse.ArticleApproval.requiresForegroundReview(g.url))) return false
+        return dev.harwbrowse.ArticleApproval.eligibleForRoute(g.url,g.origin,route)
     }
 
     fun eligibleUrl(url:String,origin:String):Boolean {
@@ -73,7 +82,7 @@ internal object WorldPolicy {
     }
 
     fun matches(saved: WorldGrant, now: WorldGrant?, restore: Boolean): Boolean {
-        if (now == null || !allowed(now)) return false
+        if (now == null || now.surface !== saved.surface || !allowed(now)) return false
         return if (restore) now.restoreAllowed && now.copy(captureAllowed = saved.captureAllowed,
             shareWithPage = saved.shareWithPage) == saved
         else now.captureAllowed && now == saved
@@ -167,8 +176,9 @@ internal class IsolatedWorldArticleBridge private constructor(
     // after both native commit and finish, for this exact prepared navigation.
     fun bindCurrent(grant:WorldGrant, committed:EngineSlot):Boolean {
         if(state!=WorldState.Ready || navigation.isNotEmpty() || proxy==null ||
+            (!grant.loadedDocument && foregroundLiteralRoute(grant.route.destination.route) && grant.viewport==null) ||
             !active() || !view.settings.javaScriptEnabled || view.settings.blockNetworkLoads ||
-            url!=grant.url || grant.surface!=committed || current()!=grant ||
+            url!=grant.url || grant.surface!==committed || current()!=grant ||
             !WorldPolicy.ready(grant,current(),grant.origin,true,view.url) ||
             !grant.captureAllowed || !grant.shareWithPage) return false
         surfaceRef=committed.surfaceRef
@@ -183,6 +193,9 @@ internal class IsolatedWorldArticleBridge private constructor(
         bound=null
         navigation=""
         surfaceRef=""
+        planBounds=null
+        partial=false
+        moreInQueue=false
         return true
     }
 
@@ -194,10 +207,26 @@ internal class IsolatedWorldArticleBridge private constructor(
     val lastNode get()=anchor
     var moreInQueue=false
         private set
+    var partial by mutableStateOf(false)
+        private set
+    val incomplete get()=partial || moreInQueue
+    val confirmedTextCount get()=committed.size
+    var changedTextCount by mutableStateOf(0)
+        private set
+    private fun acknowledge(ir:RendererPageIr,replacements:List<String>) {
+        val delta=ir.changedCount(replacements)
+        committed.addAll(ir.bindings)
+        changedTextCount+=delta
+    }
+    private fun readCoverage(row:JSONArray) {
+        moreInQueue=row.get(3) as Boolean
+        val skipped=row.get(4) as Boolean
+        partial=partial || skipped
+    }
     fun nextVisible(done:(WorldState)->Unit) {
-        if(state!=WorldState.Applied || sections !in 1..7) return done(state)
+        if(state!=WorldState.Applied || sections !in 1..7 || bound?.viewport!=null) return done(state)
         if(!valid(false)) { invalidate(); return done(state) }
-        readVisible(0,if(bound?.route?.destination?.model==dev.harwbrowse.ArticleApproval.BATCH_MODEL) 8 else 1,done)
+        readVisible(0,dev.harwbrowse.DirectPageProtocol.width(bound?.route?.destination?.model),done)
     }
 
     // Width comes from the authenticated page contract, independent of direct models.
@@ -264,7 +293,9 @@ internal class IsolatedWorldArticleBridge private constructor(
         reducer = null
         bound = null
         input = null
-        documentFrame=null
+        page=null
+        committed.clear()
+        changedTextCount=0
         translated = null
         proposal = null
         val callback = pending
@@ -288,66 +319,83 @@ internal class IsolatedWorldArticleBridge private constructor(
 
     private fun valid(restore: Boolean): Boolean {
         val g = bound ?: return false
-        return rendererUsable() && active() && proxy != null && view.settings.javaScriptEnabled && view.url == g.url &&
-            WorldPolicy.matches(g, current(), restore)
+        if (!rendererUsable() || !active() || proxy == null || !view.settings.javaScriptEnabled ||
+            view.settings.blockNetworkLoads || view.url != g.url) return false
+        val live=current()
+        return WorldPolicy.matches(g,live,restore) && page?.current(live,restore)!=false
     }
 
-    // A plan grant can only read once, through the foreground-only path.
+    // A measured grant can only read once, through the foreground-only path.
     private var planBounds:PlanBounds?=null
     private var documentPlan=false
     fun capturePlan(bounds:PlanBounds, done:(WorldState)->Unit) {
-        if(state!=WorldState.Ready || planBounds!=null || documentPlan || current()?.loadedDocument==true || !foregroundLiteralRoute(current()?.route?.destination?.route))
+        val g=current() ?: return done(WorldState.Stale)
+        if(state!=WorldState.Ready || planBounds!=null || documentPlan || g.loadedDocument ||
+            g.viewport!==bounds || (!foregroundLiteralRoute(g.route.destination.route) && !g.directExcerpt()))
             return done(WorldState.Stale)
         planBounds=bounds
-        readVisible(0,16,done)
+        val count=when {
+            g.directExcerpt() -> dev.harwbrowse.DirectPageProtocol.width(g.route.destination.model)
+            g.route.destination.route==PLAN_ROUTE -> 8
+            else -> 16
+        }
+        readVisible(0,count,done)
     }
 
     /** One frozen inventory per explicit whole-document grant. No model or
      * network call is involved in this isolated read. */
-    private var documentFrame:RenderIr?=null
+    private var page: RendererPageIr? = null
+    private val committed = mutableListOf<RendererBinding>()
     fun captureDocument(done:(WorldState)->Unit) {
         val g=current()
         if(g?.loadedDocument!=true || !wholeDocumentRoute(g.route.destination.route) || planBounds!=null || documentPlan ||
             state!=WorldState.Ready || sections!=0 || g.navigation!=navigation || g.surface.surfaceRef!=surfaceRef || g.url!=url)
             return done(WorldState.Stale)
+        val read=DocumentProjection.forGrant(g) ?: return done(WorldState.Stale)
         documentPlan=true;bound=g
         if(!valid(false)){invalidate();return done(state)}
         state=WorldState.Reading
-        execute(WorldCode.command(key,"read",url,JSONArray().put(0).put(512).put(0).put(-2).put(permitsSiteUi(g)).put(false)),done,1048576){row->
-            if(row.length()!=4 || row.get(0)!=key || row.get(2)!=-2)return@execute WorldState.NativePanel
-            moreInQueue=row.get(3) as Boolean
-            val rows=row.getJSONArray(1);require(rows.length() in 1..512)
-            var previous=0L;var previousRole:Semantic?=null;var prior:SourceSlot?=null;var bytes=0L
-            val slots=List(rows.length()){i->
-                val item=rows.getJSONArray(i);require(item.length()==4)
-                val text=item.get(0) as String;val id=(item.get(1) as Int).toLong();val parent=(item.get(3) as Int).toLong()
-                require(id>previous && id<=4096 && WorldPolicy.literal(text));previous=id
-                bytes+=text.toByteArray().size;require(bytes<=128*1024)
-                val role=when(item.get(2)){"p"->Semantic.Prose;"h"->Semantic.Heading;"menu"->Semantic.Menu;"nav"->Semantic.Navigation;"button"->Semantic.Button;"label"->Semantic.Label;"note"->Semantic.Footnote;else->error("Unknown role")}
-                require(validInlineMember(id,parent,role,prior,previousRole));previousRole=role
-                val hash=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
-                prior=SourceSlot("n$i",id,g.revision,hash,parent)
-                RenderIrSlot(id,parent,role,text)
-            }
-            documentFrame=RenderIr(g.surface.surfaceRef,navigation,g.surface.epoch,g.revision,java.util.Collections.unmodifiableList(slots))
+        execute(WorldCode.command(key,"read",url,read.command()),done,1048576){row->
+            if(row.length()!=5 || row.get(0)!=key || row.get(2)!=read.bound)return@execute WorldState.NativePanel
+            readCoverage(row)
+            page=RendererPageIr.compile(g,row.getJSONArray(1),read.limit,0L,incomplete)
             WorldState.Review
         }
     }
-    fun reviewedDocument():RenderIr?=documentFrame?.takeIf{state==WorldState.Review && valid(false)}
-    fun verifyDocument(frame:RenderIr,done:(WorldState)->Unit){
-        if(frame!==reviewedDocument())return done(WorldState.Stale)
+    fun reviewedDocument():RenderIr? = page?.frame?.takeIf { documentPlan && state==WorldState.Review && valid(false) }
+    private fun probe(done:(WorldState)->Unit) {
+        val ir=page ?: return done(WorldState.Stale)
+        if(state!=WorldState.Review || !valid(false)) {invalidate();return done(state)}
         state=WorldState.Checking
-        execute(WorldCode.command(key,"check",url,JSONArray(frame.slots.map{it.text})),done){row->
-            if(WorldCode.confirmed(row,key))WorldState.Review else WorldState.Stale
+        val proof=RendererReceipt.probe(ir)
+        execute(WorldCode.command(key,"check",url,JSONArray(ir.originals),proof=proof),done){row->
+            if(proof.accept(row,key))WorldState.Review else WorldState.Stale
         }
     }
-    fun applyDocument(frame:RenderIr,values:List<String>,done:(WorldState)->Unit){
-        if(frame!==reviewedDocument() || bound?.shareWithPage!=true || values.size!=frame.slots.size || values.any{!WorldPolicy.literal(it)})
-            return done(WorldState.Stale)
-        // Same immutable renderer-owned source and exact local compiled patch.
-        val replacement=values.toList();state=WorldState.Applying
-        execute(WorldCode.command(key,"apply",url,JSONArray(frame.slots.map{it.text}),JSONArray(replacement)),done){row->
-            if(!WorldCode.confirmed(row,key))WorldState.Stale else {
+
+    fun verifyDocument(frame:RenderIr,done:(WorldState)->Unit){
+        if(frame!==reviewedDocument())return done(WorldState.Stale)
+        probe(done)
+    }
+    fun applyDocument(frame:RenderIr,values:List<String>,done:(WorldState)->Unit,
+                      afterReadback:((RendererReceipt)->Unit)?=null){
+        val ir=page ?: return done(WorldState.Stale)
+        val replacement=values.toList()
+        if(frame!==reviewedDocument() || bound?.shareWithPage!=true || replacement.size!=frame.slots.size ||
+            replacement.any{!WorldPolicy.literal(it)}) return done(WorldState.Stale)
+        val proof=RendererReceipt.write(ir,replacement)
+        state=WorldState.Applying
+        val finish:(WorldState)->Unit={ result->
+            if(result==WorldState.Applied && state==WorldState.Applied && page===ir &&
+                afterReadback!=null && valid(false)) {
+                // An optional local report cannot invalidate a completed write.
+                try { afterReadback(proof) } catch(_:Exception) { /* no report */ }
+            }
+            done(result)
+        }
+        execute(WorldCode.command(key,"apply",url,JSONArray(ir.originals),JSONArray(replacement),proof),finish,1048576){row->
+            if(!proof.accept(row,key)) WorldState.Stale else {
+                acknowledge(ir,replacement)
                 translated=replacement;sections=frame.slots.size;anchor=frame.slots.last().id;WorldState.Applied
             }
         }
@@ -365,7 +413,7 @@ internal class IsolatedWorldArticleBridge private constructor(
             invalidate()
             return done(state)
         }
-        val plan=foregroundLiteralRoute(g.route.destination.route)
+        val plan=foregroundLiteralRoute(g.route.destination.route) || g.directExcerpt()
         if(plan!=(planBounds!=null || documentPlan) || g.loadedDocument!=documentPlan ||
             plan && (ordinal!=0 || !documentPlan && sections!=0)) {
             invalidate()
@@ -379,47 +427,16 @@ internal class IsolatedWorldArticleBridge private constructor(
         state = WorldState.Reading
         val projection=if(documentPlan) -1 else planBounds?.heightPermille ?: 0
         execute(WorldCode.command(key, "read", url, JSONArray().put(ordinal).put(count).put(anchor)
-            .put(projection).put(permitsSiteUi(g))
-            .put(g.route.destination.route=="https://api.openai.com/v1/responses" && permitsSiteUi(g))), done) { row ->
-            if (row.length()!=4 || row.get(0)!=key || row.get(2)!=projection)
+            .put(projection).put(permitsSiteUi(g) && !g.directExcerpt())
+            .put(g.route.destination.route==DIRECT_ENDPOINT && permitsSiteUi(g) && !g.directExcerpt()).put(2)), done, 65536) { row ->
+            if (row.length()!=5 || row.get(0)!=key || row.get(2)!=projection)
                 return@execute WorldState.NativePanel
-            moreInQueue=row.get(3) as Boolean
+            readCoverage(row)
             val rows=row.getJSONArray(1)
             if(rows.length()==0) return@execute if(sections>0) WorldState.Applied else WorldState.Ready
-            require(rows.length() in 1..count)
-            val slots=mutableListOf<SourceSlot>()
-            var previous=anchor
-            var previousRole:Semantic?=null
-            val segments=List(rows.length()) { i ->
-                val item=rows.getJSONArray(i)
-                require(item.length()==4)
-                val text=item.get(0) as String
-                val id=(item.get(1) as Int).toLong()
-                require(id>previous && id<=4096 && WorldPolicy.literal(text))
-                previous=id
-                val role=when(item.get(2)) {
-                    "p" -> Semantic.Prose
-                    "h" -> Semantic.Heading
-                    "menu" -> Semantic.Menu
-                    "nav" -> Semantic.Navigation
-                    "button" -> Semantic.Button
-                    "label" -> Semantic.Label
-                    "note" -> Semantic.Footnote
-                    else -> error("Unsupported group")
-                }
-                val hash=MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
-                    .joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
-                val parent=(item.get(3) as Int).toLong()
-                require(validInlineMember(id,parent,role,slots.lastOrNull(),previousRole))
-                previousRole=role
-                slots.add(SourceSlot("n$i",id,g.revision,hash,parent))
-                Segment(text,role)
-            }
-            require(segments.sumOf { it.text.length }<=4096)
-            val plan=Admission(g.surface,"top",navigation,"article-$anchor-$previous",g.revision,key,
-                g.route.destination.stamp,g.permit,emptyMap(),slots.toList())
-            val memory=pageScope(g,segments)
-            val doc=Document(g.origin,plan,memory,segments)
+            val ir=RendererPageIr.compile(g,rows,count,anchor,incomplete)
+            val doc=ir.excerpt(key,anchor)
+            page=ir
             proposal=null
             translated=null
             reducer = PageTranslation(doc, g.route)
@@ -448,12 +465,8 @@ internal class IsolatedWorldArticleBridge private constructor(
     // Native-only probe before first issuance and again after settlement.
     internal suspend fun checkOriginal(document:Document):Boolean {
         if(!ownsOriginal(document)) return false
-        val original=JSONArray(document.segments.map {it.text})
         val checked=kotlinx.coroutines.CompletableDeferred<WorldState>()
-        state=WorldState.Checking
-        execute(WorldCode.command(key,"check",url,original),{checked.complete(it)}) {
-            if(WorldCode.confirmed(it,key)) WorldState.Review else WorldState.Stale
-        }
+        probe {checked.complete(it)}
         return checked.await()==WorldState.Review && ownsOriginal(document)
     }
 
@@ -534,19 +547,15 @@ internal class IsolatedWorldArticleBridge private constructor(
     fun approveAndDispatch(shown: Preview, dispatch: (Request) -> Unit, done: (WorldState) -> Unit) {
         val snapshot = live() ?: return done(state)
         val owner = checkNotNull(reducer)
-        fun probe(next: () -> Unit) {
-            val text = snapshot.document.segments.map { it.text }
-            state = WorldState.Checking
-            execute(WorldCode.command(key, "check", url, JSONArray(text)), { result ->
+        fun verify(next: () -> Unit) {
+            probe { result ->
                 if (result == WorldState.Review && live() == snapshot && reducer === owner) next()
                 else done(state)
-            }) { row ->
-                if (WorldCode.confirmed(row, key)) WorldState.Review else WorldState.Stale
             }
         }
-        probe first@{
+        verify first@{
             val request = owner.approve(snapshot, shown) ?: return@first done(state)
-            probe {
+            verify {
                 try { dispatch(request) }
                 catch (_: RuntimeException) { dispose(WorldState.Unknown) }
                 done(state)
@@ -573,9 +582,10 @@ internal class IsolatedWorldArticleBridge private constructor(
     fun restoreEarlier(done:(WorldState)->Unit) {
         if(state!=WorldState.Review || sections==0) return done(state)
         if(!valid(true)) { invalidate(); return done(state) }
+        val proof=RendererReceipt.restore(committed)
         state=WorldState.Restoring
-        execute(WorldCode.command(key,"undoHistory",url,anchor),done) { row ->
-            if(WorldCode.confirmed(row,key)) WorldState.Restored else WorldState.Stale
+        execute(WorldCode.command(key,"undoHistory",url,anchor,proof=proof),done,1048576) { row ->
+            if(proof.accept(row,key)) WorldState.Restored else WorldState.Stale
         }
     }
 
@@ -585,11 +595,13 @@ internal class IsolatedWorldArticleBridge private constructor(
             invalidate()
             return done(state)
         }
-        documentFrame?.let { frame ->
+        if(documentPlan) {
             val current=translated ?: return done(state)
+            val ir=page ?: return done(state)
+            val proof=RendererReceipt.restore(committed)
             state=WorldState.Restoring
-            execute(WorldCode.command(key,"undo",url,JSONArray(current),JSONArray(frame.slots.map{it.text})),done){row->
-                if(WorldCode.confirmed(row,key))WorldState.Restored else WorldState.Stale
+            execute(WorldCode.command(key,"undo",url,JSONArray(current),JSONArray(ir.originals),proof),done,1048576){row->
+                if(proof.accept(row,key))WorldState.Restored else WorldState.Stale
             }
             return
         }
@@ -607,12 +619,15 @@ internal class IsolatedWorldArticleBridge private constructor(
             invalidate()
             return done(state)
         }
+        val ir = page ?: return done(WorldState.Stale)
+        if (ir.originals != original || ir.sources != doc.admission.slots) { invalidate(); return done(state) }
+        val proof = if (undo) RendererReceipt.restore(committed) else RendererReceipt.write(ir,after)
         state = if (undo) WorldState.Restoring else WorldState.Applying
-        execute(WorldCode.command(key, if (undo) "undo" else "apply", url, JSONArray(before), JSONArray(after)), done) { row ->
-            require(row.length() == 2 && row.get(0) == key && row.get(1) is Boolean)
-            val ok = row.getBoolean(1)
+        execute(WorldCode.command(key, if (undo) "undo" else "apply", url, JSONArray(before), JSONArray(after),proof), done,1048576) { row ->
+            val ok = proof.accept(row,key)
             checkNotNull(reducer).complete(patch, ok)
             if (!ok) WorldState.Stale else if (undo) WorldState.Restored else {
+                acknowledge(ir,after)
                 anchor=doc.admission.slots.last().bindingId
                 sections++
                 translated = after
@@ -721,6 +736,12 @@ internal fun pageScope(grant:WorldGrant, rows:List<Segment>):ScopeStore.Key {
 internal fun permitsSiteUi(g:WorldGrant)=g.memory.through==null &&
     g.memory.binding.scope.kind==ScopeStore.Kind.Site && g.memory.binding.scope.id==g.origin
 
+// Never widen foregroundLiteralRoute: the account/Harw exceptions for
+// restricted sites and mixed UI content are not direct API permissions.
+internal const val DIRECT_ENDPOINT="https://api.openai.com/v1/responses"
+internal fun WorldGrant.directExcerpt()=viewport!=null && !loadedDocument &&
+    route.destination.route==DIRECT_ENDPOINT && permitsSiteUi(this)
+
 internal const val PLAN_ROUTE="openai-chatgpt-plan"
 internal const val PLAN_DOCUMENT_ROUTE="openai-chatgpt-document"
 internal const val HARW_LOCAL_ROUTE="harw-app-local-translation"
@@ -754,9 +775,10 @@ internal object WorldCode {
     private fun entryName(key:String):String = "__harwWorldV1_"+MessageDigest.getInstance("SHA-256")
         .digest(key.toByteArray(Charsets.UTF_8)).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
 
-    fun command(key: String, op: String, url: String, arg: Any, value: Any? = null): String {
+    fun command(key: String, op: String, url: String, arg: Any, value: Any? = null,
+                proof: RendererReceipt? = null): String {
         require(op in setOf("read", "check", "apply", "undo", "undoHistory"))
-        val json = JSONArray().put(key).put(op).put(url).put(arg).put(value).toString()
+        val json = JSONArray().put(key).put(op).put(url).put(arg).put(value).put(proof?.evidence()).toString()
         val data = Base64.getEncoder().encodeToString(json.toByteArray())
         return "globalThis.${entryName(key)}(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('$data'),c=>c.charCodeAt(0)))))"
     }
@@ -766,7 +788,7 @@ internal object WorldCode {
     // CharacterData write is the atomic unit. Inline groups are admitted whole.
     fun forNavigation(url:String,key:String,signal:String="HarwArticleSignal"):String {
         require(signal.matches(Regex("HarwArticleSignal(_[0-9a-f]{32})?")))
-        val data=Base64.getEncoder().encodeToString(JSONArray().put(url).put(key).toString().toByteArray())
+        val data=Base64.getEncoder().encodeToString(JSONArray().put(url).put(key).put(2).toString().toByteArray())
         return bootstrap.replace("HarwArticleSignal",signal).replace("__harwWorldV1",entryName(key)).replace("__NAV_DATA__",data)
     }
 
@@ -774,11 +796,12 @@ internal object WorldCode {
     (() => {
       'use strict';
       if (window !== window.top || location.protocol !== 'https:') return;
-      const [target, generation] = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('__NAV_DATA__'),c=>c.charCodeAt(0))));
+      const [target, generation, protocol=1] = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('__NAV_DATA__'),c=>c.charCodeAt(0))));
       if (location.href !== target) return;
       const doc = document, initial = location.href;
       let dead = false, plan = null, ceiling = 0, viewport = null;
-      let directLayout = false, scanTruncated = false;
+      let directLayout = false, scanTruncated = false, nativeFormat = false;
+      const richFlow = () => wholeDocument() || nativeFormat && (directLayout || ceiling>0);
       const wholeDocument = () => ceiling === -1 || ceiling === -2;
       const inventory = () => ceiling === -2;
       function frame() {
@@ -799,14 +822,21 @@ internal object WorldCode {
       for (const event of ['pagehide','popstate','hashchange']) {
         window.addEventListener(event, expire, {once:true, capture:true});
       }
-      const deny = 'form,input,textarea,select,option,label,script,style,noscript,template,iframe,frame,object,embed,svg,math,canvas,dialog,fieldset,code,pre,ruby,[data-sensitive],[aria-live],[disabled],[hidden],[inert],[contenteditable],[aria-hidden],[translate=no],[data-private],[autocomplete],[tabindex],[aria-modal=true],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]';
+      // pushState / replaceState may keep exactly the same URL and glyphs.
+      // Chromium exposes these events in the isolated world. Android checks
+      // the native history index independently when it can observe a change.
+      window.navigation?.addEventListener('currententrychange',()=>{
+        if(plan || location.href!==initial) expire();
+      },{capture:true});
+      const deny = 'form,input,textarea,select,option,label,output,datalist,[form],script,style,noscript,template,iframe,frame,object,embed,svg,math,canvas,dialog,fieldset,code,pre,ruby,[data-sensitive],[aria-live],[disabled],[hidden],[inert],[contenteditable],[aria-hidden],[translate=no],[data-private],[autocomplete],[tabindex],[aria-modal=true],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]';
       // Many reading pages render a synopsis or chapter as a text container
       // with BR separators instead of separate P nodes. Admit only simple
       // normal-flow textual containers, never a generic arbitrary subtree.
       function simpleFlowBlock(p) {
-        return wholeDocument() && p?.matches('div,section,blockquote,li,dd') &&
+        return richFlow() && p?.matches('div,section,blockquote,li,dd') &&
+          (wholeDocument() || p.closest('main,article,[role=main],[role=article]')) &&
           Array.from(p.childNodes).some(n=>n.nodeType===3 && n.data.trim() || n.nodeType===1 && n.matches('br')) &&
-          Array.from(p.children).every(c=>c.matches('a[href],strong,em,b,i,span,small,abbr,sub,sup,br,wbr'));
+          Array.from(p.children).every(c=>c.matches('a[href],strong,em,b,i,span,small,abbr,sub,sup,br,wbr,ruby'));
       }
       function role(p) {
         if (!p || (!wholeDocument() && p.matches('[aria-label],[aria-labelledby]'))) return null;
@@ -833,7 +863,8 @@ internal object WorldCode {
       // Raw before-images are still compared independently before every write.
       function edges(node,block) {
         const p=node.parentElement;
-        if (!directLayout || ceiling || block || !p || p.childNodes.length!==1 ||
+        if (!p || p.childNodes.length!==1 || block ||
+            !(directLayout && !ceiling || nativeFormat && ceiling!==0) ||
             !p.matches('p,h1,h2,h3,h4,h5,h6') || !/[\n\r\t]/.test(node.data)) return null;
         const style=getComputedStyle(p);
         if (style.display!=='block' || style.whiteSpace!=='normal') return null;
@@ -845,16 +876,20 @@ internal object WorldCode {
       }
       // Only normal-flow, already laid out boxes outside the viewport qualify.
       // Do not move the viewport, inspect frames, or force lazy content to render.
-      function visible(node,block=null,positionSensitive=true) {
+      function visible(node,block=null) {
         if (node.length>1024) return false;
         const p = node.parentElement;
         const layout=edges(node,block);
         const source=layout ? layout.source : node.data;
         if (!p || (!block && p.childNodes.length !== 1) || p.isContentEditable || p.closest(deny) ||
-            (block ? ((wholeDocument()?!block.contains(p):p!==block && p.parentElement!==block) || !role(block) ||
+            (block ? ((richFlow()?!block.contains(p):p!==block && p.parentElement!==block) || !role(block) ||
                 (!wholeDocument() && p.matches('[aria-label],[aria-labelledby]'))) : !role(p)) ||
             !source.trim() ||
             /[<@>\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|(?:\d[ -]?){4}|[a-z0-9_-]{32}|password|passcode|secret|token|credential|otp|iban|credit card|https?:\/\//i.test(source)) return false;
+        const clips = [];
+        // Hit-testing the text box alone does not prove visible glyphs.
+        const opaque = color => !color || /^rgb\([0-9., ]+\)$/.test(color) ||
+          (/^(?:color|oklab|oklch|lab|lch)\(/.test(color) && !color.includes('/') && !color.includes('none'));
         let depth = 0;
         for (let a = p; a; a = a.parentElement) {
           if (++depth > 32) return false;
@@ -862,8 +897,15 @@ internal object WorldCode {
           const s = getComputedStyle(a);
           if (s.display === 'none' || s.visibility !== 'visible' || s.opacity !== '1' ||
               s.contentVisibility === 'hidden' || s.clipPath !== 'none' || s.filter !== 'none' ||
-              s.color.startsWith('rgba(') || s.webkitTextFillColor?.startsWith('rgba(') ||
+              !opaque(s.color) || !opaque(s.webkitTextFillColor) || s.clip!=='auto' ||
+              (s.maskImage && s.maskImage!=='none') || (s.webkitMaskImage && s.webkitMaskImage!=='none') ||
               parseFloat(s.fontSize) < 8 || s.webkitTextSecurity && s.webkitTextSecurity !== 'none') return false;
+          if (a!==doc.documentElement && a!==doc.body && s.display!=='inline' &&
+              (s.overflowX!=='visible' || s.overflowY!=='visible' || s.contain.includes('paint'))) {
+            const box=a.getBoundingClientRect();
+            clips.push({box,x:s.overflowX!=='visible'||s.contain.includes('paint'),
+              y:s.overflowY!=='visible'||s.contain.includes('paint')});
+          }
         }
         const range = doc.createRange();
         if (layout) {
@@ -874,11 +916,11 @@ internal object WorldCode {
         if (!boxes.length || boxes.length>80) return false;
         for (const b of boxes) {
           if (!(b.width>0 && b.height>0)) return false;
-          // A whole-document check verifies already admitted exact literals.
-          // Reflow, changing viewport or an unrelated overlay cannot expand
-          // this inventory. Keep semantic, content and visibility checks above,
-          // but never rerun the original viewport hit test on these targets.
-          if (!positionSensitive) continue;
+          // A page grant permits reflow, never moving a frozen source into a
+          // hidden container. Revalidate its current box without scrolling.
+          if (clips.some(({box,x,y})=>
+              (x && (b.left<box.left-0.5 || b.right>box.right+0.5)) ||
+              (y && (b.top<box.top-0.5 || b.bottom>box.bottom+0.5))))return false;
           if (!(b.left>=0 && b.right<=innerWidth &&
                 b.top+scrollY>=0 && b.bottom+scrollY<=doc.documentElement.scrollHeight+1)) return false;
           if (ceiling>0) {
@@ -917,7 +959,7 @@ internal object WorldCode {
           // as part of that control. No added target, selector or action.
           const outer=node.parentElement?.closest('p,a[href],button,menu > li');
           let structural=node.parentElement?.closest('p,h1,h2,h3,h4,h5,h6');
-          if(!structural && wholeDocument()) {
+          if(!structural && richFlow()) {
             for(let candidate=node.parentElement;candidate && candidate!==doc.body;candidate=candidate.parentElement)
               if(simpleFlowBlock(candidate)) {structural=candidate;break;}
           }
@@ -928,7 +970,7 @@ internal object WorldCode {
             const semantic=role(block);
             if(!semantic || block.closest(deny)) continue;
             if(block.childNodes.length>(wholeDocument()?512:17)) {
-              if(inventory())scanTruncated=true;
+              if(inventory() || nativeFormat)scanTruncated=true;
               continue;
             }
             // Keep structural whitespace and BR elements in place. A BR is a
@@ -937,7 +979,7 @@ internal object WorldCode {
             const inline=semantic==='p' || ceiling && semantic==='h' ? 'a[href],strong,em,b,i,span' : 'strong,em,b,i,span';
             const ui=semantic==='nav'||semantic==='menu'||semantic==='button'||semantic==='label';
             const sensitive=/(?:\d[ -]?){4}|[a-z0-9_-]{32}|password|passcode|secret|token|credential|otp|iban|credit card|https?:\/\//i;
-            if(wholeDocument()) {
+            if(wholeDocument() || richFlow() && (semantic==='p' || semantic==='h')) {
               let runs=flowCache.get(block);
               if(runs===undefined) {
                 const children=[];
@@ -945,7 +987,16 @@ internal object WorldCode {
                 function inlineLeaves(c,depth) {
                   if(children.length>=1024 || depth>5){overflow=true;return;}
                   if(c.nodeType===3){children.push(c);return;}
+                  if(c.nodeType===8)return; // A comment is never a literal.
                   if(c.nodeType!==1){children.push(null);return;}
+                  // Keep pronunciation and base text together in the original
+                  // DOM. No rt/rp, title or hidden reading is provider input.
+                  if(c.matches('ruby') && !ui && !c.matches('[data-private],[data-sensitive],[hidden],[contenteditable]') &&
+                      !c.querySelector(deny)) {
+                    children.push(BREAK);
+                    scanTruncated=true;
+                    return;
+                  }
                   if(ui && c.matches('svg,img'))return;
                   if(c.matches('br,wbr') && !c.matches(deny)) {
                     if(c.matches('br'))children.push(BREAK);
@@ -956,7 +1007,7 @@ internal object WorldCode {
                 }
                 for(const child of block.childNodes)inlineLeaves(child,0);
                 if(overflow){scanTruncated=true;runs=null;}
-                else if(children.some(n=>n===null))runs=null;
+                else if(children.some(n=>n===null)){if(nativeFormat)scanTruncated=true;runs=null;}
                 else {
                   // Reject sensitive data anywhere in the enclosing textual
                   // block; a structural break cannot launder a private word.
@@ -1007,7 +1058,7 @@ internal object WorldCode {
           const bucket=bounds.bottom>0 && bounds.top<innerHeight ? near : later;
           bucket.push({members,block});
         }
-        if(wholeDocument()) scanTruncated=scanTruncated || (scanned===4096 && walker.nextNode()!==null);
+        if(wholeDocument() || nativeFormat) scanTruncated=scanTruncated || (scanned===4096 && walker.nextNode()!==null);
         // Only excerpt/continuation queues prioritize the viewport. Once
         // assigned, slot IDs survive scrolling and translation reflow.
         let first=1;
@@ -1022,15 +1073,18 @@ internal object WorldCode {
       // semantic/visibility checks are rerun before a frozen document effect.
       // All structural, CharacterData and privacy/role attribute mutations
       // remain revoking, including ABA changes of captured text.
+      const watchesFrozenGroups = () => inventory() || nativeFormat && directLayout;
+      const tracksAncestry = () => watchesFrozenGroups() || nativeFormat && ceiling>0;
       function unsafeRecords(records) {
         return records.some(r=>{
-          if(!inventory())return true;
+          if(!tracksAncestry())return true;
           // Moving a whole paragraph leaves the literal and its immediate
           // parent unchanged. Reject removal anywhere on its captured path,
           // including remove/reinsert, but ignore unrelated sibling churn.
           if(r.type==='childList' && plan?.ancestors.has(r.target) && !plan.roots.has(r.target))
             return Array.from(r.removedNodes).some(n=>plan.roots.has(n)||plan.ancestors.has(n));
-          return r.type!=='attributes' || !['class','style'].includes(r.attributeName);
+          // A viewport approval also depends on the measured presentation.
+          return ceiling>0 || r.type!=='attributes' || !['class','style'].includes(r.attributeName);
         });
       }
       function activeSensitive() {
@@ -1040,17 +1094,24 @@ internal object WorldCode {
             return s.display!=='none' && s.visibility==='visible' && r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight;
           });
       }
-      function run([key, op, url, arg, after]) {
-        if (dead && op !== 'read') return [key,false];
+      function run([key, op, url, arg, after, proof]) {
+        // Native captures require an ordered manifest and a fresh command ID.
+        // The ID is a correlation value, never consent or route authority.
+        const ticket = Array.isArray(proof) && proof.length===2 && typeof proof[0]==='string' &&
+          /^[a-f0-9-]{36}$/.test(proof[0]) ? proof[0] : null;
+        const reject = () => ticket ? [key,false,ticket] : [key,false];
+        if (dead && op !== 'read') return reject();
         if (dead || doc !== document || window !== window.top || initial !== url ||
             location.href !== url || doc.visibilityState !== 'visible' || doc.designMode !== 'off') return [];
         if (op === 'read' && doc.body) {
           if (key!==generation) return [];
-          const [start,limit,anchor,bound,allowUi,layout=false]=arg;
+          const [start,limit,anchor,bound,allowUi,layout=false,format=1]=arg;
+          if (format!==protocol || (format!==1 && format!==2) || (plan && plan.format!==format)) return [];
           if (typeof allowUi!=='boolean' || !Number.isInteger(bound) || (ceiling && !(wholeDocument() && !inventory() && bound===-1)) ||
               typeof layout!=='boolean' || (layout && (bound!==0 || !allowUi)) ||
               (plan && layout!==directLayout)) return [];
           directLayout=layout;
+          nativeFormat=format===2;
           if (bound!==0) {
             if (bound!==-1 && bound!==-2 && (plan || start || anchor || bound<50 || bound>990)) return [];
             if(bound===-2 && (plan || start || anchor || limit!==512)) return [];
@@ -1081,12 +1142,14 @@ internal object WorldCode {
           let ordinal=0, size=0;
           for (const {members,block,id,original,originalKind} of ordered) {
             if (id<=anchor) continue;
-            if(wholeDocument() && members.some((n,i)=>n.data!==original[i].raw || n.parentElement!==original[i].parent || !n.isConnected)) return [];
+            if((wholeDocument() || watchesFrozenGroups()) && members.some((n,i)=>n.data!==original[i].raw || n.parentElement!==original[i].parent || !n.isConnected)) return [];
             if(members.some(n=>!visible(n,block))) { if(wholeDocument()) return []; else continue; }
             const kind=role(block || members[0].parentElement);
-            if(wholeDocument() && kind!==originalKind) return [];
+            if((wholeDocument() || watchesFrozenGroups()) && kind!==originalKind) return [];
             const ui=k=>k==='nav'||k==='menu'||k==='button'||k==='label';
-            if (!kind || (!allowUi && ui(kind)) || ordinal++<start) continue;
+            if (!kind || (!allowUi && (ui(kind) || bound>0 &&
+                members.some(n=>n.parentElement.closest('nav,menu,header,footer,[role=navigation],[role=menu],[role=toolbar]')))) ||
+                ordinal++<start) continue;
             const count=members.length;
             if (id+count-1>4096 || nodes.length+count>limit ||
                 (wholeDocument() && (plan?plan.history.length+plan.nodes.length:0)+nodes.length+count>512) ||
@@ -1096,35 +1159,55 @@ internal object WorldCode {
               const parent=node.parentElement;
               const padding=edges(node,block);
               const source=padding ? padding.source : node.data;
-              nodes.push({node,parent,kind,block,size:parent.childNodes.length,padding,
+              nodes.push({node,parent,kind,block,id:id+offset,group:id,size:parent.childNodes.length,padding,
                 source,wire:source,raw:node.data,expected:node.data});
               rows.push([source,id+offset,kind,id]);
             }
           }
-          if (!nodes.length) return [key,[],ceiling,scanTruncated || ordered.some(group=>group.id>anchor)];
+          const capture=(values,more)=>nativeFormat ? [key,values,ceiling,more,scanTruncated] :
+            [key,values,ceiling,scanTruncated||more];
+          if (!nodes.length) {
+            const empty=capture([],ordered.some(group=>group.id>anchor));
+            // An empty, never-bound local review is not consumed. Native can
+            // request a fresh, explicitly measured review after the user scrolls.
+            if (!plan && ceiling>0) { ceiling=0; viewport=null; }
+            return empty;
+          }
           const history=plan ? plan.history.concat(plan.nodes) : [];
           const observer=plan ? plan.observer : new MutationObserver(records=>{if(unsafeRecords(records))expire();});
           const roots=new Set(), ancestors=new Set();
-          if (ceiling) {
+          if (ceiling || watchesFrozenGroups()) {
             // Freeze the captured groups, not an unrelated carousel or banner.
             // Before send/apply, every source, parent, role and visible box is
             // independently revalidated against the native document lease.
-            for(const item of nodes) {
-              const group=item.block||item.parent;
+            const watched=directLayout ? ordered.map(g=>g.block||g.members[0].parentElement)
+              : nodes.map(item=>item.block||item.parent);
+            for(const group of watched) {
+              if (!group || roots.has(group))continue;
               roots.add(group);
               observer.observe(group,{subtree:true,characterData:true,childList:true,attributes:true});
               for(let a=group.parentElement;a;a=a.parentElement) ancestors.add(a);
             }
-            if(inventory())ancestors.add(doc);
+            if(tracksAncestry())ancestors.add(doc);
             for(const a of ancestors) if(!roots.has(a))
-              observer.observe(a,{attributes:true,childList:inventory()});
+              observer.observe(a,{attributes:true,childList:tracksAncestry()});
           } else observer.observe(doc,{subtree:true,characterData:true,childList:true,attributes:true});
-          plan={key,nodes,ordered,history,roots,ancestors,previous:anchor,anchor:rows[rows.length-1][1],observer,applied:false};
-          return [key,rows,ceiling,scanTruncated || ordered.some(group=>group.id>plan.anchor)];
+          plan={key,format,nodes,ordered,history,roots,ancestors,previous:anchor,anchor:rows[rows.length-1][1],observer,applied:false};
+          return capture(rows,ordered.some(group=>group.id>plan.anchor));
+        }
+        if (plan?.format===2 || proof!=null) {
+          if (!ticket || plan?.format!==2 || !Array.isArray(proof[1])) return reject();
+          const manifest = op==='undoHistory' ? plan.history :
+            op==='undo' ? plan.history.concat(plan.nodes) : plan.nodes;
+          if (proof[1].length!==manifest.length || manifest.some((slot,i)=>{
+            const row=proof[1][i];
+            return !Array.isArray(row) || row.length!==3 ||
+              row[0]!==slot.id || row[1]!==slot.group || row[2]!==slot.kind;
+          })) return reject();
         }
         if (op==='undoHistory') {
           if (!plan || plan.key!==key || plan.applied || plan.previous!==arg ||
-              !plan.history.length || unsafeRecords(plan.observer.takeRecords())) return [key,false];
+              !plan.history.length || unsafeRecords(plan.observer.takeRecords())) return reject();
           plan.nodes=plan.history;
           plan.history=[];
           plan.applied=true;
@@ -1135,24 +1218,24 @@ internal object WorldCode {
         const x=plan, undo=op==='undo';
         if (!x || key!==x.key || x.applied!==undo || !Array.isArray(arg) ||
             arg.length!==x.nodes.length || unsafeRecords(x.observer.takeRecords()) ||
-            (!undo && inventory() && activeSensitive())) return [key,false];
+            (!undo && (activeSensitive() || directLayout && doc.querySelector('input[type=password],input[autocomplete],textarea,[contenteditable],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]')))) return reject();
         for (const [i,x] of plan.nodes.entries()) {
           if (x.node.ownerDocument!==doc || !x.node.isConnected || x.node.parentElement !== x.parent ||
               x.parent.childNodes.length!==x.size || x.node.data !== x.expected || arg[i]!==x.wire ||
               (!undo && x.padding && edges(x.node,x.block)?.source!==x.source) ||
-              (!undo && (role(x.block||x.parent)!==x.kind || !visible(x.node,x.block,!inventory())))) return [key,false];
+              (!undo && (role(x.block||x.parent)!==x.kind || !visible(x.node,x.block)))) return reject();
         }
-        if (op === 'check') return [key,true];
+        if (op === 'check') return ticket ? [key,true,ticket] : [key,true];
         if ((!undo && op!=='apply') || !Array.isArray(after) || after.length!==x.nodes.length ||
             after.some((v,i)=>typeof v!=='string' || !v.trim() || v.length>1024 ||
-              /[<>\u0000-\u001f\u007f]/.test(v) || (undo && v!==x.nodes[i].source))) return [key,false];
+              /[<>\u0000-\u001f\u007f]/.test(v) || (undo && v!==x.nodes[i].source))) return reject();
         // Older nodes remain in this isolated document only. Undo all sections
         // in one synchronous turn, including nodes that have scrolled away.
         if (undo) {
           for (const item of x.history) {
             if (!item.node.isConnected || item.node.ownerDocument!==doc ||
                 item.node.parentElement!==item.parent || item.parent.childNodes.length!==item.size ||
-                item.node.data!==item.expected) return [key,false];
+                item.node.data!==item.expected) return reject();
           }
           after=x.history.map(item=>item.source).concat(after);
           x.nodes=x.history.concat(x.nodes);
@@ -1161,20 +1244,64 @@ internal object WorldCode {
         // provider nor a caller may supply control characters or edge padding.
         const rendered=x.nodes.map((slot,i)=>undo ? slot.raw : slot.padding ?
             slot.padding.left+after[i]+slot.padding.right : after[i]);
-        if (rendered.some(v=>v.length>1024)) return [key,false];
+        if (rendered.some(v=>v.length>1024)) return reject();
+        // Text.data resets live range offsets. Preserve only endpoints in
+        // this projection. Neither the selection nor its contents leave WebView.
+        const selected=doc.getSelection();
+        const remap=(node,offset,edge)=>{
+          const index=x.nodes.findIndex(s=>s.node===node);
+          if(index<0)return null;
+          const old=x.nodes[index].expected, next=rendered[index];
+          if(old===next)return null;
+          const prior=x.nodes[index][edge];
+          if(undo && prior && prior.mapped===offset)return prior.offset;
+          let mapped=offset===old.length?next.length:Math.min(offset,next.length);
+          if(mapped && mapped<next.length && next.charCodeAt(mapped)>=0xdc00 && next.charCodeAt(mapped)<=0xdfff) mapped--;
+          if(!undo) x.nodes[index][edge]={offset,mapped};
+          return mapped;
+        };
+        const selection=selected?.rangeCount===1 ? {
+          a:selected.anchorNode,b:selected.focusNode,ao:selected.anchorOffset,bo:selected.focusOffset
+        } : null;
+        const am=selection && remap(selection.a,selection.ao,'base'), bm=selection && remap(selection.b,selection.bo,'focus');
+        function keepSelection() {
+          if(!selection || (am===null && bm===null) || !selection.a?.isConnected || !selection.b?.isConnected)return;
+          try {
+            selected.setBaseAndExtent(selection.a,am??selection.ao,selection.b,bm??selection.bo);
+          } catch (_) { /* Selection is advisory; never replay a DOM write. */ }
+        }
         // Validate the complete vector before the first synchronous character-data write.
+        // Read the actual values back in this turn. A queued JavaScript call
+        // alone is not success. A write failure with uncertain rollback is a
+        // terminal error, never a definite negative acknowledgement or a retry.
         function write(x,after) { x.node.data = after; }
+        const actual=[];
         try {
-          x.nodes.forEach((slot,i)=>write(slot,rendered[i]));
+          // A proper name can already be correct in the target language.
+          // Avoid unnecessary CharacterData mutations or selection changes.
+          x.nodes.forEach((slot,i)=>{ if(slot.expected!==rendered[i])write(slot,rendered[i]); });
+          for(const [i,slot] of x.nodes.entries()) {
+            const value=slot.node.data;
+            if(!slot.node.isConnected || slot.node.ownerDocument!==doc ||
+                slot.node.parentElement!==slot.parent || value!==rendered[i])throw Error('source changed');
+            const padding=slot.padding;
+            actual.push(padding ? value.slice(padding.left.length,value.length-padding.right.length) : value);
+          }
+          if(actual.some((text,i)=>text!==after[i]))throw Error('readback mismatch');
         } catch (failure) {
-          try { x.nodes.forEach(slot=>write(slot,slot.expected)); } finally { expire(); }
+          for(const slot of x.nodes) {
+            try { if(slot.node.parentElement===slot.parent && slot.node.data!==slot.expected)write(slot,slot.expected); }
+            catch (_) { /* Unknown; the native owner must retire this command. */ }
+          }
+          expire();
           throw failure;
         }
         x.observer.takeRecords();
-        x.nodes.forEach((slot,i)=>{slot.expected=rendered[i];slot.wire=after[i];});
+        x.nodes.forEach((slot,i)=>{slot.expected=rendered[i];slot.wire=actual[i];});
         x.applied=true;
+        keepSelection();
         if (undo) { x.observer.disconnect(); plan = null; dead = true; }
-        return [key,true];
+        return ticket ? [key,true,ticket,actual] : [key,true];
       }
       Object.defineProperty(globalThis, '__harwWorldV1', {value:data => JSON.stringify(run(data))});
       globalThis.HarwArticleSignal.postMessage('ready:' + generation);

@@ -37,7 +37,7 @@ internal class SiteAutoTranslation(restorationPending:Boolean=false) {
     ) {
         @Volatile private var retired=false
         fun retire(){retired=true}
-        fun live()=!retired && (if(choice.accountRef==null) choice.provider!="chatgpt-plan"
+        fun live()=!retired && !ArticleApproval.requiresForegroundReview(origin) && (if(choice.accountRef==null) choice.provider!="chatgpt-plan"
             else approval?.current(choice)==true)
         fun accepts(current:PageAccountApproval?)=live() && (choice.accountRef==null ||
             (approval?.sameSession(current)==true && current?.current(choice)==true))
@@ -58,7 +58,11 @@ internal class SiteAutoTranslation(restorationPending:Boolean=false) {
         val restored=encoded?.let(SiteTranslationPreferenceCodec::decode)
         if(restored==null){storageNotice="Gespeicherte Website-Regeln nicht verfügbar. Änderungen gelten nur für diese Sitzung.";return false}
         // Never overwrite a setting made before storage was loaded.
-        for((origin,target) in restored)if(origin !in touchedBeforeRestore&&origin !in preferences&&preferences.size<SiteTranslationPreferenceCodec.MAX_SITES)preferences[origin]=target
+        // Older versions let a website rule bypass the per-excerpt review.
+        // Drop only ineligible intent, never a valid preference for another site.
+        for((origin,target) in restored) if(!ArticleApproval.requiresForegroundReview(origin) &&
+            origin !in touchedBeforeRestore && origin !in preferences &&
+            preferences.size<SiteTranslationPreferenceCodec.MAX_SITES) preferences[origin]=target
         touchedBeforeRestore.clear();loaded=true;return true
     }
     fun preferenceSnapshot():List<String>?=if(loaded)SiteTranslationPreferenceCodec.encode(preferences.toMap())else null
@@ -67,9 +71,16 @@ internal class SiteAutoTranslation(restorationPending:Boolean=false) {
     fun grant(origin:String)=rules[origin]
     fun wants(origin:String,target:Target)=remaining>0 && rules[origin]?.let {it.target==target && it.live()}==true
     fun enabled(origin:String)=preferences.containsKey(origin)
-    fun offer(origin:String,target:Target)=wants(origin,target)||
-        (prefers(origin,target)&&rules[origin]?.live()!=true&&reviewOffered[origin]!=true)
+    fun offer(origin:String,target:Target)=!ArticleApproval.requiresForegroundReview(origin) &&
+        (wants(origin,target)||(prefers(origin,target)&&rules[origin]?.live()!=true&&reviewOffered[origin]!=true))
     fun noteReviewOffered(origin:String){if(origin in preferences)reviewOffered[origin]=true}
+    // A manual switch of recipient revokes session authority. Encrypted
+    // intent can prompt again but can no longer submit a pending request.
+    fun pauseAll() {
+        rules.values.toList().forEach(Grant::retire)
+        rules.clear()
+        reviewOffered.clear()
+    }
     fun pauseForReview(origin:String){rules.remove(origin)?.retire();noteReviewOffered(origin)}
     fun pause(grant:Grant?) {
         if(grant!=null && rules[grant.origin]===grant) pauseForReview(grant.origin)
@@ -87,7 +98,7 @@ internal class SiteAutoTranslation(restorationPending:Boolean=false) {
 
     fun enable(origin:String,target:Target,review:HarwDocumentReview,approval:PageAccountApproval?=null):Boolean {
         val next=Grant(origin,target,review.choice,review.endpoint,approval.takeIf {review.choice.accountRef!=null})
-        if(!next.live())return false
+        if(!next.live() || ArticleApproval.requiresForegroundReview(origin))return false
         if(directOrigin(origin)!=origin||origin.length>512||review.endpoint.isBlank()||
             !ArticleApproval.validModel(review.choice.model)||!bounded(review)||
             (origin !in preferences&&preferences.size>=SiteTranslationPreferenceCodec.MAX_SITES))return false
@@ -102,6 +113,7 @@ internal class SiteAutoTranslation(restorationPending:Boolean=false) {
         review.inputBytes in 1..(128*1024) && review.reservedOutputTokens in 1..65536
     fun canReserve(origin:String,target:Target,slot:EngineSlot,review:HarwDocumentReview,
                    expected:Grant?,approval:PageAccountApproval?):Boolean {
+        if(ArticleApproval.requiresForegroundReview(origin))return false
         val rule=rules[origin]?:return false
         return rule===expected && rule.target==target && rule.choice==review.choice && rule.endpoint==review.endpoint &&
             bounded(review) && review.requests<=remaining && slot !in attempted && attempted.size<32 && rule.accepts(approval)
