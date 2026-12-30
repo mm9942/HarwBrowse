@@ -50,6 +50,7 @@ class PageTranslationTest {
         check(change.replacement == listOf("Karte", "Notizen"))
         check(session.complete(change, true) == Phase.Applied)
         val surface = live.document.admission.surface
+        check(session.restore(surface.copy(), true) == null)
         check(session.restore(surface.copy(epoch = 5), true) == null)
         check(session.restore(surface, false) == null)
         val restore = checkNotNull(session.restore(surface, true))
@@ -103,6 +104,38 @@ class PageTranslationTest {
             val last = start(session, live)
             check(first.digest != last.digest && last.rows.single().id == "n${texts.lastIndex}")
             check(session.receive(live, answer(last, last.rows)) == Phase.Ready)
+        }
+    }
+
+    @Test fun equalRecaptureCannotInheritTheOriginalPreview() {
+        val live = fixture()
+        val session = PageTranslation(live.document, live.route)
+        val shown = checkNotNull(session.review(live))
+        val replaced = live.copy(document = live.document.copy())
+        check(replaced == live && replaced.document !== live.document)
+        check(session.approve(replaced, shown) == null)
+        check(session.phase == Phase.Stale && session.approve(live, shown) == null)
+    }
+
+    @Test fun delayedDuplicateCannotHideChangedDependenciesBetweenBatches() {
+        for (inFlight in listOf(false, true)) {
+            val dependencies = mutableMapOf("terms" to 4L)
+            val base = fixture(List(17) { "word $it" })
+            val live = base.copy(document = base.document.copy(
+                admission = base.document.admission.copy(dependencies = dependencies)))
+            val session = PageTranslation(live.document, live.route)
+            val first = start(session, live)
+            val duplicate = answer(first, first.rows)
+            check(session.receive(live, duplicate) == Phase.Review)
+            val next = checkNotNull(session.review(live))
+            val pending = if (inFlight) checkNotNull(session.approve(live, next)) else null
+            val expected = if (inFlight) Phase.Pending else Phase.Review
+            check(session.receive(live, duplicate) == expected)
+            dependencies["terms"] = 5L
+            check(session.receive(live, duplicate) == Phase.Stale)
+            dependencies["terms"] = 4L
+            if (pending != null) check(session.receive(live, answer(pending, pending.rows)) == Phase.Stale)
+            check(session.approve(live, next) == null && session.apply(live) == null)
         }
     }
 

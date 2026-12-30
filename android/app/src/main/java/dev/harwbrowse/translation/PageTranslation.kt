@@ -82,6 +82,9 @@ internal class TextChange internal constructor(
 // Owner-thread reducer. Keep one instance per protected group, discard on navigation.
 // No transport, persistence, HTML, page scripting or agent capability.
 internal class PageTranslation(document: Document, private val route: TranslationRoute) {
+    // A replacement capture can have identical IDs and text. Bind the
+    // owner's handle as well as a snapshot of its mutable collections.
+    private val captured = document
     private val saved = document.copy(
         segments = document.segments.toList(),
         admission = document.admission.copy(slots = document.admission.slots.toList(),
@@ -184,7 +187,8 @@ internal class PageTranslation(document: Document, private val route: Translatio
     }
 
     private fun current(live: Live): Boolean {
-        if (live.scriptsEnabled && live.authorized && saved == live.document && route == live.route) return true
+        if (live.scriptsEnabled && live.authorized && live.document === captured &&
+            saved == live.document && route == live.route) return true
         invalidate()
         return false
     }
@@ -222,8 +226,14 @@ internal class PageTranslation(document: Document, private val route: Translatio
     }
 
     fun receive(live: Live, result: Result): Phase {
+        // The result can be a duplicate from an earlier batch. The owner's
+        // observation of a changed source or memory revision still counts.
+        when (phase) {
+            Phase.Review, Phase.Pending, Phase.Backpressure, Phase.Ready -> if (!current(live)) return phase
+            else -> return phase
+        }
         val request = pending ?: return phase
-        if (result.operation != request.operation || !current(live)) return phase
+        if (result.operation != request.operation) return phase
         pending = null
         phase = when {
             result.schema != 1 || result.digest != request.digest ||
@@ -274,7 +284,7 @@ internal class PageTranslation(document: Document, private val route: Translatio
     // Local restoration needs no export grant. The renderer must still verify identity and values.
     fun restore(surface: dev.harwbrowse.EngineSlot, scriptsEnabled: Boolean): TextChange? {
         if (phase != Phase.Applied && phase != Phase.RestoreFailed) return null
-        if (!scriptsEnabled || surface != plan.surface) {
+        if (!scriptsEnabled || surface !== plan.surface) {
             phase = Phase.RestoreFailed
             return null
         }

@@ -46,12 +46,33 @@ await page.evaluate(()=>{
   decoration.remove();
   scrollTo(0,600);
 });
+// The page inserts a duplicate between batch checks. Reflow and new
+// ordinal positions cannot transfer the reviewed slot to its new sibling.
+await page.locator('main > p').first().evaluate(p=>{
+  const copy=p.cloneNode(true);
+  copy.id='late-copy';
+  p.before(copy);
+});
+for(const [fontSize,top] of [[22,1400],[19,250],[20,750]]){
+  await page.evaluate(([size,y])=>{
+    document.querySelector('main').style.fontSize=size+'px';
+    scrollTo(0,y);
+  },[fontSize,top]);
+  assert.deepEqual(await command('check',original),[key,true]);
+}
 const scrollBefore=await page.evaluate(()=>scrollY);
 assert(scrollBefore>0);
 assert.deepEqual(await command('check',original),[key,true]);
 assert.deepEqual(await command('apply',original,translated),[key,true]);
 assert.equal(await page.evaluate(()=>scrollY),scrollBefore);assert.deepEqual(await page.locator('a').evaluateAll(a=>a.map(x=>x.getAttribute('href'))),links);
-assert.deepEqual(await command('undo',translated,original),[key,true]);assert.equal(await page.locator('main > p').nth(79).textContent(),'文章の段落 80');
+assert.equal(await page.locator('#late-copy').textContent(),'文章の段落 1');
+assert.deepEqual(await page.locator('main > p:not(#late-copy)').allTextContents(),
+  translated.filter((_,i)=>all[i][2]==='p'));
+await page.locator('#late-copy').evaluate(p=>{p.textContent='New live paragraph';});
+assert.deepEqual(await command('undo',translated,original),[key,true]);
+assert.equal(await page.locator('#late-copy').textContent(),'New live paragraph');
+await page.locator('#late-copy').evaluate(p=>p.remove());
+assert.deepEqual(await page.locator('main > p').allTextContents(),original.filter((_,i)=>all[i][2]==='p'));
 assert.equal(requests.length,originBaseline,'capture/check/apply/undo must not request the origin');console.log('PASS zero new origin requests; one document inventory (87 slots), one exact patch, undo, private exclusion, no automatic scroll or changed links; tolerated user scroll, cosmetic/layout and unrelated carousel changes');
 // Whole-node moves do not mutate the text or its parent. A round trip
 // still retires the frozen source, even though the final DOM is identical.
