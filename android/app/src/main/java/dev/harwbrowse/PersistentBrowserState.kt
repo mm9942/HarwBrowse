@@ -127,7 +127,9 @@ internal class OriginHistoryPersistence(
     private val history:OriginHistory,private val read:suspend ()->List<String>?,
     private val legacy:suspend ()->List<String>?,private val save:suspend (List<String>)->Boolean,
     private val erase:suspend ()->Boolean,private val defaultRecording:Boolean=false,
-    private val clearPending:()->Boolean={false},private val markClearPending:(Boolean)->Boolean={true}
+    private val clearPending:()->Boolean={false},private val markClearPending:(Boolean)->Boolean={true},
+    private val recordingPaused:()->Boolean={false},
+    private val writeRecordingPaused:(Boolean)->Boolean={true}
 ){
     private val writer=Mutex()
     var ready by mutableStateOf(false)
@@ -140,6 +142,16 @@ internal class OriginHistoryPersistence(
     private var clearMarked=false
     private fun mark(value:Boolean)=try {markClearPending(value)} catch (_:RuntimeException){false}
     private var saved:OriginHistorySnapshot?=null
+    fun setRecording(enabled:Boolean){
+        if(!ready)return
+        val confirmed=try {writeRecordingPaused(!enabled)} catch (_:RuntimeException){false}
+        if(enabled && !confirmed){
+            notice="Aufzeichnung konnte nicht aktiviert werden."
+            return
+        }
+        history.enabled=enabled
+        if(!confirmed)notice="Aufzeichnung pausiert. Speicherung der Einstellung nicht bestätigt."
+    }
     fun requestClear(){
         ready=false
         history.clear()
@@ -162,7 +174,9 @@ internal class OriginHistoryPersistence(
             if(it.visits.isEmpty()&&defaultRecording)it.copy(enabled=true)else it
         } else OriginHistoryCodec.decode(encoded)
         if(snapshot==null){notice="Gespeicherter Verlauf ist nicht lesbar. Vorhandene Daten bleiben unverändert.";return}
-        if(!history.restoreSnapshot(token,snapshot)||clearRequest!=0L)return
+        val paused=try {recordingPaused()} catch (_:RuntimeException){true}
+        val restored=if(paused) snapshot.copy(enabled=false) else snapshot
+        if(!history.restoreSnapshot(token,restored)||clearRequest!=0L)return
         // Persist a header even for an empty migration so an old manual list
         // cannot be imported again after subsequent removals.
         if(encoded.isEmpty()&&!save(OriginHistoryCodec.encode(snapshot))){
