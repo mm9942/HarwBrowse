@@ -45,6 +45,10 @@ internal interface BinderPageOffer : AutoCloseable {
     }
 }
 
+// Only an authenticated first-issue producer may supply this subtype.
+// No conversion from an ordinary offer or a restored visit.
+internal abstract class SeriesPageOffer(val disclosure: PageSeriesDisclosure) : BinderPageOffer
+
 internal class BinderPageVisit(
     private val activity: MainActivity,
     private val tab: Tab,
@@ -131,6 +135,7 @@ private class BinderPageIssue(
     private val originalCurrent: () -> Boolean,
     private val ended: () -> Unit
 ) : NativePageIssue {
+    private val series = (offer as? SeriesPageOffer)?.disclosure
     private val retired = AtomicBoolean()
     private val ready = CompletableDeferred<Boolean>()
     private val terminal = CompletableDeferred<Unit>()
@@ -154,7 +159,7 @@ private class BinderPageIssue(
                 TranslationJobState.Cancelled)) terminal.complete(Unit)
     })
 
-    private fun live() = !retired.get() && foreground() && offer.correlation == handle &&
+    private fun live() = !retired.get() && foreground() && series?.current() != false && offer.correlation == handle &&
         offer.current() && offer.original === original && offer.preview === reviewed &&
         offer.document == document && offer.revision == revision && !retired.get()
 
@@ -164,6 +169,8 @@ private class BinderPageIssue(
     suspend fun open(): Boolean {
         val signer = BuildConfig.HARW_OWNER_CERT_SHA256
         if (!signer.isPin() || !live() || !originalCurrent()) return false
+        if (series != null && !series.matches(handle, document, revision,
+                original.admission.slots.map { it.bindingId.toULong() })) return false
         offer.onRevoked(::retire)
         if (!live()) return false
         val bound = PairedOwnerClient.bind(activity, signer) { connected ->
@@ -183,8 +190,7 @@ private class BinderPageIssue(
         val call = if (op == Operation.RESOLVE && receipt != null)
             JobCall(handle, op, ++sequence, revision, document, receipt.epoch, receipt.receipt)
         else JobCall(handle, op, ++sequence)
-        busy = true
-        try {
+        suspend fun send(): JobReply {
             val proof = offer.arm(call) ?: return JobReply.Denied
             try {
                 if (proof.offer !== offer || proof.call != call || !current() || !originalCurrent())
@@ -192,6 +198,11 @@ private class BinderPageIssue(
                 val reply = transmit(client, call, proof)
                 return if (current()) reply else JobReply.AckUnknown
             } finally { proof.close() }
+        }
+        busy = true
+        try {
+            return if (series != null && op == Operation.RESOLVE) series.resolve(call) { send() }
+            else send()
         } finally { busy = false }
     }
 
@@ -200,8 +211,9 @@ private class BinderPageIssue(
             val job = currentCoroutineContext().job
             synchronized(serial) {
                 job.ensureActive()
-                if (retired.get() || !offer.current() || proof?.consume() == false ||
-                    retired.get() || !offer.current() || offer.correlation != handle ||
+                if (retired.get() || series?.current() == false || !offer.current() ||
+                    proof?.consume() == false || retired.get() || series?.current() == false ||
+                    !offer.current() || offer.correlation != handle ||
                     (proof != null && (proof.offer !== offer || proof.call != call))) JobReply.Denied
                 else {
                     job.ensureActive()
@@ -252,6 +264,7 @@ private class BinderPageIssue(
 
     fun retire() {
         if (!retired.compareAndSet(false, true)) return
+        series?.retire()
         close()
         ready.complete(false)
         runCatching { offer.close() }
