@@ -77,7 +77,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
     var localRuntimeReady by remember {mutableStateOf(false)}
     var requestedLocal by remember {mutableStateOf<HarwPageChoice?>(null)}
     val autoRequested=remember(tab,slot){tab.takeAutoTranslation()}
-    var automatic by remember {mutableStateOf(false)}
+    var automatic by remember {mutableStateOf<SiteAutoTranslation.Grant?>(null)}
     var enableAuto by remember(origin,target) {mutableStateOf(siteAuto?.prefers(origin,target)==true)}
     LaunchedEffect(tab,slot) {
         localRuntimeReady=HarwPageProvider.runtimeAvailable()
@@ -97,9 +97,9 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         if(autoRequested&&localMode&&!localLoading&&choice!=null&&available(choice)&&
             siteAuto?.prefers(origin,target)==true&&selected(tab)&&tab.slot===slot&&
             tab.currentArticle(url)&&tab.pagePrepared&&tab.article==null) {
-            automatic=siteAuto.matches(origin,target,choice)
+            automatic=siteAuto.grant(origin)?.takeIf {siteAuto.matches(origin,target,choice)}
             enableAuto=true
-            if(!automatic)siteAuto.pauseForReview(origin)
+            if(automatic==null)siteAuto.pauseForReview(origin)
             requestedLocal=choice
         }
     }
@@ -142,7 +142,8 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
         return
     }
     requestedLocal?.let { choice ->
-        HarwLocalPagePanel(tab,choice,target,::hide,provider,siteAuto,automatic,enableAuto)
+        HarwLocalPagePanel(tab,choice,target,::hide,provider,siteAuto,automatic,enableAuto,
+            accountOwner=account.owner,openModels=settings)
         return
     }
     val reviewedChoice=requested
@@ -156,7 +157,7 @@ internal fun PageProviderSettings(defaults:DirectDefaults,window:Window) {
             val native=localChoice?.takeIf(::available) ?: return
             if(bridge==null && !inProgress && tab.pagePrepared && tab.slot===slot && tab.address==url &&
                 tab.currentArticle(url) && ArticleApproval.foregroundEligibleUrl(url,origin)) {
-                dropTerms(); automatic=false; enableAuto=enableAuto||siteAuto?.prefers(origin,target)==true; requestedLocal=native
+                dropTerms(); automatic=null; enableAuto=enableAuto||siteAuto?.prefers(origin,target)==true; requestedLocal=native
             }
             return
         }

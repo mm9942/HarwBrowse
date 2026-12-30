@@ -4,8 +4,8 @@ import org.junit.Test
 
 class SiteAutoTranslationTest {
     private val origin="https://ncode.syosetu.com"
-    private val choice=HarwPageChoice("chatgpt-plan","model-a","account-a")
-    private val review=HarwDocumentReview(choice,"ChatGPT · Responses",8,2,1000,2048,1)
+    private val choice=HarwPageChoice("api","model-a")
+    private val review=HarwDocumentReview(choice,"https://fixture.invalid",8,2,1000,2048,1)
     private val slot=EngineSlot("tab-a",1,1)
     @Test fun exactSiteAndRouteAndLanguageOnly() {
         val policy=SiteAutoTranslation()
@@ -73,15 +73,20 @@ class SiteAutoTranslationTest {
         check(!policy.reserve(origin,Target.Deutsch,slot.copy(epoch=100),review))
         check(!policy.offer(origin,Target.Deutsch))
     }
-    @Test fun providerRejectionPausesMatchingAccountAcrossSitesWithoutErasingPreferences(){
-        val policy=SiteAutoTranslation();val other="https://kakuyomu.jp";val independent="https://example.org"
+    @Test fun lateCancellationCannotPauseANewConfirmationEvenForSameRoute() {
+        val policy=SiteAutoTranslation()
         check(policy.enable(origin,Target.Deutsch,review))
-        check(policy.enable(other,Target.English,review.copy(choice=choice.copy(model="model-b"))))
-        check(policy.enable(independent,Target.Deutsch,review.copy(choice=choice.copy(accountRef="other-account"))))
-        policy.pauseProvider(choice)
-        check(!policy.wants(origin,Target.Deutsch)&&!policy.wants(other,Target.English))
-        check(policy.prefers(origin,Target.Deutsch)&&policy.prefers(other,Target.English))
-        check(policy.wants(independent,Target.Deutsch))
-        check(!policy.reserve(origin,Target.Deutsch,slot,review))
+        val first=checkNotNull(policy.grant(origin))
+        check(policy.canReserve(origin,Target.Deutsch,slot,review,first,null))
+        check(policy.enable(origin,Target.Deutsch,review))
+        val next=checkNotNull(policy.grant(origin))
+        check(first!==next && !first.live())
+        policy.pause(first)
+        check(!policy.reserve(origin,Target.Deutsch,slot,review,first,null))
+        check(policy.reserve(origin,Target.Deutsch,slot,review,next,null))
+        policy.pause(next)
+        check(!next.live() && !policy.wants(origin,Target.Deutsch))
+        check(policy.prefers(origin,Target.Deutsch))
+        check(!policy.reserve(origin,Target.Deutsch,slot.copy(epoch=2),review,next,null))
     }
 }

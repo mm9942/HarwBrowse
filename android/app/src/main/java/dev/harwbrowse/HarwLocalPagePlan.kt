@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
+import dev.harwbrowse.account.TranslationAccountOwner
+import dev.harwbrowse.account.TranslationProvider
 import dev.harwbrowse.translation.*
 import dev.harwbrowse.translation.Result
 import kotlinx.coroutines.*
@@ -116,10 +118,11 @@ internal suspend fun dispatchReviewedDocument(
 
 internal class HarwLocalPagePlan private constructor(
     private val tab:Tab, private val choice:HarwPageChoice, override val grant:WorldGrant,
-    private val until:Long,private val externalOwner:ChatGptProvider?,private val externalRevision:Long?
+    private val until:Long,private val externalOwner:ChatGptProvider?,private val approval:PageAccountApproval
 ):ForegroundPageReview {
     private var closed=false
     private var submitted=false
+    @Volatile private var automaticGrant:SiteAutoTranslation.Grant?=null
     private var restoredOnly=false
     private var stage=DocumentRunStage.Capture
     private var dispatchFault:TranslationDispatchFault?=null
@@ -143,7 +146,7 @@ internal class HarwLocalPagePlan private constructor(
         if(SystemClock.elapsedRealtime()>=until)return "Seitenfreigabe abgelaufen. Kein automatischer Neuversand."
         if(tab.slot!==grant.surface||!tab.currentArticle(grant.url)||!tab.sheet)
             return "Die Seite oder ihre Vordergrundfreigabe hat sich geändert. Kein automatischer Neuversand."
-        if(choice.accountRef!=null&&externalOwner?.status()?.let {it.canTranslate&&it.revision==externalRevision&&it.accountRef==choice.accountRef}!=true)
+        if(approval.block(choice,externalOwner?.status())!=null || analysis?.accountCurrent()==false)
             return "ChatGPT-Kontofreigabe oder Modellliste geändert. Kein automatischer Neuversand."
         return when(stage){
             DocumentRunStage.Capture->"Die geladenen Textgruppen konnten nicht sicher erfasst werden."
@@ -158,26 +161,22 @@ internal class HarwLocalPagePlan private constructor(
 
     companion object {
         /** Explicit same-document public rendering scope, not an agent or crawler. */
-        fun start(tab:Tab, choice:HarwPageChoice,target:Target, panelTop:Int,externalOwner:ChatGptProvider?=null):HarwLocalPagePlan? {
+        fun start(tab:Tab, choice:HarwPageChoice,target:Target, panelTop:Int,externalOwner:ChatGptProvider?,approval:PageAccountApproval):HarwLocalPagePlan? {
             if(!tab.sheet || !tab.pagePrepared || !tab.currentArticle(tab.address) ||
                 !ArticleApproval.foregroundEligibleUrl(tab.address,tab.origin)) return null
             // Establish the visible foreground at admission; geometry is not
             // an ongoing authorization dimension for a whole-document grant.
             PageWindow.read(tab,panelTop) ?: return null
-            val external=choice.accountRef?.let {ref->
-                if(choice.provider!="chatgpt-plan")return null
-                externalOwner?.status()?.takeIf{it.canTranslate&&it.accountRef==ref&&it.models.any {m->m.slug==choice.model}}
-                    ?:return null
-            }
+            if(approval.block(choice,externalOwner?.status())!=null)return null
             fun nonce()=UUID.randomUUID().toString()
-            val route=TranslationRoute(Destination(nonce(),if(external==null)HARW_LOCAL_ROUTE else PLAN_DOCUMENT_ROUTE,
+            val route=TranslationRoute(Destination(nonce(),if(choice.accountRef==null)HARW_LOCAL_ROUTE else PLAN_DOCUMENT_ROUTE,
                 choice.model,nonce()),target,Usage(1,4096,0))
             val memory=ScopeStore.Key(ScopeStore.Binding(ScopeStore.Scope("normal",ScopeStore.Kind.Site,tab.origin),
                 "und",target.code))
             val grant=WorldGrant(nonce(),tab.address,tab.origin,tab.slot,nonce(),tab.slot.revision,memory,route,
                 publicArticle=true,scriptsAllowed=tab.scripts,privacyAllows=tab.currentArticle(tab.address),
                 captureAllowed=true,shareWithPage=true,restoreAllowed=true,loadedDocument=true)
-            val run=HarwLocalPagePlan(tab,choice,grant,SystemClock.elapsedRealtime()+180000L,externalOwner,external?.revision)
+            val run=HarwLocalPagePlan(tab,choice,grant,SystemClock.elapsedRealtime()+180000L,externalOwner,approval)
             if(!tab.bindPlan(run)) {run.close(); return null}
             return run
         }
@@ -186,12 +185,8 @@ internal class HarwLocalPagePlan private constructor(
     override fun current():WorldGrant? {
         if(!loadedDocumentLeaseCurrent(closed,tab.slot===grant.surface,tab.currentArticle(grant.url),
                 tab.sheet,SystemClock.elapsedRealtime(),until,restoredOnly)) return null
-        if(!restoredOnly && analysis?.accountCurrent()==false)return null
-        if(!restoredOnly && choice.accountRef!=null) {
-            val status=externalOwner?.status() ?:return null
-            if(!status.canTranslate||status.revision!=externalRevision||status.accountRef!=choice.accountRef||
-                status.models.none{it.slug==choice.model})return null
-        }
+        if(!restoredOnly && (analysis?.accountCurrent()==false || automaticGrant?.live()==false))return null
+        if(!restoredOnly && choice.accountRef!=null && approval.block(choice,externalOwner?.status())!=null)return null
         return if(restoredOnly) grant.copy(captureAllowed=false,shareWithPage=false) else grant
     }
     override fun moved(top:Int?) {
@@ -238,7 +233,9 @@ internal class HarwLocalPagePlan private constructor(
         check(tab.article===bridge && current()==grant)
         val shown=checkNotNull(bridge.reviewedDocument())
         stage=DocumentRunStage.Prepare
-        val pending=checkNotNull(HarwPageProvider.prepareDocument(tab.view.context.applicationContext,"und",grant.route.target.code,shown,choice,externalOwner))
+        val pending=checkNotNull(HarwPageProvider.prepareDocument(tab.view.context.applicationContext,"und",grant.route.target.code,shown,choice,externalOwner) {
+            approval.current(choice) && automaticGrant?.live()!=false
+        })
         try {
             check(current()==grant && tab.article===bridge && pending.review.choice==choice &&
                 pending.review.count==shown.slots.size && pending.review.requests>0)
@@ -247,20 +244,21 @@ internal class HarwLocalPagePlan private constructor(
     }
     /** Replace the ordinary unsent permit only after a successful local quote.
      * This route has no site-rule entry point. Each external row leases separately. */
-    suspend fun prepareAnalysis(shown:RenderIr,roles:Set<PageAnalysisRole>) {
-        check(HarwPageAnalysis.available && roles.isNotEmpty())
+    suspend fun prepareAnalysis(shown:RenderIr,roles:Set<PageAnalysisRole>,configuration:PageRoleConfiguration) {
+        check(HarwPageAnalysis.available && roles.isNotEmpty() && configuration.canPrepare(roles))
         check(!submitted && analysis==null && permit!=null && shown===preview && current()==grant)
         val bridge=checkNotNull(tab.article)
         stage=DocumentRunStage.Prepare
         check(transition {bridge.verifyDocument(shown,it)}==WorldState.Review)
         check(current()==grant && tab.article===bridge && shown===bridge.reviewedDocument())
-        val pending=HarwPageAnalysis.prepare(tab.view.context.applicationContext,shown,grant.route.target.code,choice,roles,externalOwner) {
+        val pending=HarwPageAnalysis.prepare(tab.view.context.applicationContext,shown,grant.route.target.code,choice,roles,externalOwner,approval) {
             current()==grant && tab.article===bridge && bridge.reviewedDocument()===shown
         }
         try {
             check(current()==grant && tab.article===bridge && shown===bridge.reviewedDocument())
             check(pending.accountCurrent() && pending.rolesCurrent() && pending.review.frame===shown && pending.review.document.choice==choice &&
-                pending.review.target==grant.route.target.code)
+                pending.review.target==grant.route.target.code &&
+                configuration.matches(roles,pending.review.before + pending.review.checks))
             val original=checkNotNull(permit)
             permit=null
             try {original.cancel()} finally {original.close()}
@@ -286,7 +284,12 @@ internal class HarwLocalPagePlan private constructor(
 
     /** Single reviewed document job. Harwness owns the budget partition and
      * validates every model response before the renderer receives one patch. */
-    suspend fun confirm(shown:RenderIr,approved:PageAnalysisReview?=null):Boolean {
+    suspend fun confirm(shown:RenderIr,approved:PageAnalysisReview?=null,
+                        automatic:SiteAutoTranslation.Grant?=null,reserve:()->Boolean={false}):Boolean {
+        if(automatic!=null) {
+            check(approved==null && analysis==null && automatic.accepts(approval))
+            automaticGrant=automatic
+        }
         check(!submitted && shown===preview && current()==grant)
         submitted=true
         val bridge=checkNotNull(tab.article)
@@ -300,6 +303,8 @@ internal class HarwLocalPagePlan private constructor(
                     transition{bridge.verifyDocument(shown,it)}==WorldState.Review &&
                     (job==null || job.rolesCurrent()) },
                 execute={fresh,verify->
+                    // Reserve only after the renderer has verified the original source twice.
+                    if(automatic!=null)check(current()==grant && reserve())
                     if(job==null) checkNotNull(native).execute(fresh,verify)
                     else job.executeReviewed(checkNotNull(approved),capture={
                         check(verify())
@@ -326,7 +331,24 @@ internal class HarwLocalPagePlan private constructor(
     }
 }
 
-@Composable internal fun BoxScope.HarwLocalPagePanel(tab:Tab,choice:HarwPageChoice,target:Target,dismiss:()->Unit,externalOwner:ChatGptProvider?=null,siteAuto:SiteAutoTranslation?=null,automatic:Boolean=false,enableAutoInitially:Boolean=false) {
+@Composable internal fun BoxScope.HarwLocalPagePanel(tab:Tab,choice:HarwPageChoice,target:Target,dismiss:()->Unit,externalOwner:ChatGptProvider?=null,siteAuto:SiteAutoTranslation?=null,automatic:SiteAutoTranslation.Grant?=null,enableAutoInitially:Boolean=false,
+    accountOwner:TranslationAccountOwner,openModels:()->Unit) {
+    val accounts by accountOwner.accounts.collectAsState()
+    val account=accounts[TranslationProvider.ChatGPT]
+    // A new account snapshot must invalidate the original choice. Never
+    // recapture the two revisions on recomposition under an open review.
+    val approval=remember(tab,choice,externalOwner,accountOwner) {
+        val states=accountOwner.accounts
+        PageAccountApproval({externalOwner?.status()},
+            {states.value[TranslationProvider.ChatGPT]},SystemClock::elapsedRealtime,states)
+    }
+    val origin=remember(tab){tab.origin}
+    val slot=remember(tab){tab.slot}
+    val openedGrant=remember(siteAuto,origin,target,choice) {
+        automatic ?: siteAuto?.grant(origin)?.takeIf {it.target==target && it.choice==choice}
+    }
+    var completed by remember {mutableStateOf(false)}
+    fun pauseUnfinished() { if(!completed)siteAuto?.pause(openedGrant) }
     var top by remember {mutableStateOf(-1)}
     var run by remember {mutableStateOf<HarwLocalPagePlan?>(null)}
     var task by remember {mutableStateOf<Job?>(null)}
@@ -339,18 +361,30 @@ internal class HarwLocalPagePlan private constructor(
     var autoDispatched by remember {mutableStateOf(false)}
     var selectedRoles by remember(active) {mutableStateOf(emptySet<PageAnalysisRole>())}
     val manualRoles=HarwPageAnalysis.available
-    var roleConfiguration by remember(active) { mutableStateOf<PageRoleConfiguration?>(null) }
+    var discoveredRoles by remember(active) { mutableStateOf<PageRoleConfiguration?>(null) }
+    val roleConfiguration=remember(discoveredRoles,approval,account) {
+        discoveredRoles?.recheck(approval,externalOwner?.status())
+    }
+    LaunchedEffect(active,account) {
+        if(active!=null && active.current()==null && run===active) {
+            status=active.failureNotice()
+            pauseUnfinished()
+            task?.cancel()
+            tab.cancelPlan(active,showNotice=false)
+            run=null
+        }
+    }
     var roleConfigurationFailed by remember(active) { mutableStateOf(false) }
     val rolesReady=!manualRoles || roleConfiguration!=null
     val executableSelection=roleConfiguration?.canPrepare(selectedRoles) ?: selectedRoles.isEmpty()
     LaunchedEffect(active,manualRoles) {
         if(active!=null && manualRoles) {
             try {
-                val configuration=HarwPageAnalysis.configuration(tab.view.context.applicationContext,externalOwner)
+                val configuration=HarwPageAnalysis.configuration(tab.view.context.applicationContext,externalOwner,approval)
                 selectedRoles=configuration.configured
-                roleConfiguration=configuration
+                discoveredRoles=configuration
             } catch(e:CancellationException) {throw e}
-            catch(_:Exception) {roleConfigurationFailed=true}
+            catch(_:Exception) {pauseUnfinished();roleConfigurationFailed=true}
         }
     }
     val aggregate=active?.analysisReview
@@ -364,44 +398,58 @@ internal class HarwLocalPagePlan private constructor(
             delay(250)
         }
     }
-    fun dispatch(owner:HarwLocalPagePlan,frame:RenderIr,approved:PageAnalysisReview?=null) {
-        if(approved!==owner.analysisReview || (approved!=null && !manualRoles))return
+    fun dispatch(owner:HarwLocalPagePlan,frame:RenderIr,approved:PageAnalysisReview?=null,
+                 auto:SiteAutoTranslation.Grant?=null,enableOnSuccess:Boolean=false) {
+        if(approved!==owner.analysisReview || (approved!=null && (!manualRoles || auto!=null)))return
         if(task!=null||run!==owner||owner.preview!==frame)return
+        val reviewed=owner.review
+        val prior=siteAuto?.grant(origin)
+        val related=siteAuto?.providerGrants(choice).orEmpty()
         task=scope.launch {
             try {
                 status="Übersetzung läuft …"
-                val complete=owner.confirm(frame,approved)
+                val complete=owner.confirm(frame,approved,auto) {
+                    auto!=null && reviewed!=null && run===owner && tab.slot===slot &&
+                        siteAuto?.reserve(origin,target,slot,reviewed,auto,approval)==true
+                }
+                currentCoroutineContext().ensureActive()
+                check(run===owner && tab.slot===slot && tab.origin==origin)
+                completed=true
+                if(enableOnSuccess && approved==null && auto==null && siteAuto!=null && reviewed!=null &&
+                    siteAuto.grant(origin)===prior && !siteAuto.enable(origin,target,reviewed,approval)) {
+                    android.widget.Toast.makeText(tab.view.context,
+                        "Automatik nicht aktiviert. Prüfe Konto und Seitenlimit.",android.widget.Toast.LENGTH_LONG).show()
+                }
                 if(!complete) android.widget.Toast.makeText(tab.view.context,
                     "Seite teilweise übersetzt · Inventarlimit erreicht",android.widget.Toast.LENGTH_LONG).show()
                 run=null;dismiss()
             } catch(e:CancellationException) {throw e}
             catch(e:Exception) {
-                // An uncertain or rejected provider request must not leave a
-                // session auto-rule armed for the next document.
-                siteAuto?.pauseForReview(tab.origin)
                 if((e as? TranslationDispatchException)?.fault in setOf(TranslationDispatchFault.PlanUsageLimit,TranslationDispatchFault.PlanUnavailable,
-                    TranslationDispatchFault.PlanAuth,TranslationDispatchFault.PlanPolicy,TranslationDispatchFault.PlanNotEligible))siteAuto?.pauseProvider(choice)
+                    TranslationDispatchFault.PlanAuth,TranslationDispatchFault.PlanPolicy,TranslationDispatchFault.PlanNotEligible))
+                    related.forEach {siteAuto?.pause(it)}
                 tab.cancelPlan(owner);run=null
                 status=if(approved==null)"Übersetzung konnte nicht bestätigt werden."
                     else "Übersetzung oder Überprüfung nicht bestätigt. Bereits gesendete Anfragen können Kosten verursachen."
-            } finally {task=null}
+            } finally {pauseUnfinished();task=null}
         }
     }
     LaunchedEffect(automatic,active,shown,task,roleConfiguration,roleConfigurationFailed) {
-        if(automatic&&aggregate==null&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0 &&
+        if(automatic!=null&&aggregate==null&&!autoDispatched&&active!=null&&shown!=null&&task==null&&top>0 &&
             (rolesReady||roleConfigurationFailed)) {
             autoDispatched=true
             val reviewed=active.review
             val automaticRolesClear=if(!manualRoles) true else try {
                 roleConfiguration?.permitsExistingAutoRule()==true &&
-                    HarwPageAnalysis.configuration(tab.view.context.applicationContext,externalOwner).permitsExistingAutoRule()
+                    HarwPageAnalysis.configuration(tab.view.context.applicationContext,externalOwner,approval).permitsExistingAutoRule()
             } catch(e:CancellationException) {throw e}
             catch(_:Exception) {false}
-            if(automaticRolesClear&&
-                reviewed!=null&&active.current()==active.grant&&siteAuto?.reserve(tab.origin,target,tab.slot,reviewed)==true) {
-                dispatch(active,shown)
+            if(automaticRolesClear && run===active && task==null &&
+                reviewed!=null && active.current()==active.grant && tab.slot===slot &&
+                siteAuto?.canReserve(origin,target,slot,reviewed,automatic,approval)==true) {
+                dispatch(active,shown,auto=automatic)
             } else {
-                siteAuto?.pauseForReview(tab.origin)
+                siteAuto?.pause(automatic)
                 enableAuto=siteAuto?.prefers(tab.origin,target)==true
                 status=if(!automaticRolesClear)
                     "Automatik pausiert: Zusatzrollen müssen für diese Seite geprüft und freigegeben werden."
@@ -410,25 +458,26 @@ internal class HarwLocalPagePlan private constructor(
         }
     }
     fun close() {
+        pauseUnfinished()
         task?.cancel()
         run?.let {tab.cancelPlan(it,showNotice=false)}
         dismiss()
     }
     BackHandler {close()}
-    DisposableEffect(tab) { onDispose {task?.cancel();run?.let {tab.cancelPlan(it,showNotice=false)}} }
-    LaunchedEffect(active) {if(active!=null) {delay(180000L);tab.cancelPlan(active)}}
+    DisposableEffect(tab) { onDispose {pauseUnfinished();task?.cancel();run?.let {tab.cancelPlan(it,showNotice=false)}} }
+    LaunchedEffect(active) {if(active!=null) {delay(180000L);pauseUnfinished();tab.cancelPlan(active)}}
     LaunchedEffect(top) {
         if(top>0 && !attempted && active==null) {
             attempted=true
-            val owner=HarwLocalPagePlan.start(tab,choice,target,top,externalOwner)
-            if(owner==null) status="Seite nicht freigegeben."
+            val owner=HarwLocalPagePlan.start(tab,choice,target,top,externalOwner,approval)
+            if(owner==null) {pauseUnfinished();status="Seite nicht freigegeben."}
             else {
                 run=owner
                 status="Seite wird lokal vorbereitet …"
                 task=scope.launch {
                     try { owner.capture();status="" }
                     catch(e:CancellationException) {throw e}
-                    catch(_:Exception) {tab.cancelPlan(owner);run=null;status="Seite konnte nicht vorbereitet werden."}
+                    catch(_:Exception) {pauseUnfinished();tab.cancelPlan(owner);run=null;status="Seite konnte nicht vorbereitet werden."}
                     finally {task=null}
                 }
             }
@@ -462,9 +511,15 @@ internal class HarwLocalPagePlan private constructor(
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(role.title)
-                                if(configuration!=null && role !in configuration.executable)
-                                    Text(if(role in configuration.configured)"Modell derzeit nicht verfügbar" else "Nicht eingerichtet",
-                                        style=MaterialTheme.typography.bodySmall)
+                                if(configuration!=null) {
+                                    val option=configuration[role]
+                                    if(option==null) Text("Nicht eingerichtet",style=MaterialTheme.typography.bodySmall)
+                                    option?.label?.let { Text(it,style=MaterialTheme.typography.bodySmall) }
+                                    option?.blocked?.let {
+                                        Text(it.notice,style=MaterialTheme.typography.bodySmall,
+                                            color=MaterialTheme.colorScheme.error)
+                                    }
+                                }
                             }
                             Switch(checked=role in selectedRoles,enabled=configuration!=null &&
                                 (role in configuration.executable || role in selectedRoles),onCheckedChange={checked->
@@ -472,6 +527,11 @@ internal class HarwLocalPagePlan private constructor(
                                 if(checked)enableAuto=false
                             })
                         }
+                    }
+                    if(!executableSelection) Text("Schalte gesperrte Rollen für diese Seite aus oder ändere die Zuordnung.",
+                        style=MaterialTheme.typography.bodySmall)
+                    TextButton(onClick={if(task==null && run===active) {close();openModels()}}) {
+                        Text("Modelle und Konto verwalten")
                     }
                 }
                 if(aggregate!=null) PageAnalysisReviewPanel(aggregate)
@@ -532,27 +592,30 @@ internal class HarwLocalPagePlan private constructor(
                     if(task==null && run===active && rolesReady && executableSelection) {
                         if(aggregate!=null) dispatch(active,shown,aggregate)
                         else if(selectedRoles.isNotEmpty()) {
-                            if(manualRoles) {
+                            if(manualRoles && roleConfiguration!=null) {
                                 val roles=selectedRoles
                                 status="Anbieter und Gesamtbudget werden lokal geprüft …"
                                 task=scope.launch {
-                                    try {active.prepareAnalysis(shown,roles);status=""}
+                                    try {active.prepareAnalysis(shown,roles,roleConfiguration);status=""}
                                     catch(e:CancellationException) {throw e}
                                     catch(_:Exception) {
-                                        tab.cancelPlan(active);run=null
+                                        pauseUnfinished();tab.cancelPlan(active);run=null
                                         status="Rollen nicht vorbereitet. Prüfe Modelle, Konto, API-Schlüssel und Textumfang. Keine Anfrage gesendet."
                                     } finally {task=null}
                                 }
                             }
                         } else {
-                            if((!manualRoles||roleConfiguration?.permitsExistingAutoRule()==true)&&(enableAuto||siteAuto?.prefers(tab.origin,target)==true))active.review?.let {siteAuto?.enable(tab.origin,target,it)}
-                            dispatch(active,shown)
+                            val arm=(!manualRoles||roleConfiguration?.permitsExistingAutoRule()==true) &&
+                                (enableAuto||siteAuto?.prefers(origin,target)==true)
+                            dispatch(active,shown,enableOnSuccess=arm)
                         }
                     }
                 },modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled=top>0 && rolesReady && executableSelection) {
                     Text(when {
                         aggregate!=null->"Anfragen für diese Seite freigeben"
                         selectedRoles.isNotEmpty()->"Anfragen und Limits prüfen"
+                        siteAuto!=null && (!manualRoles||roleConfiguration?.permitsExistingAutoRule()==true) &&
+                            (enableAuto||siteAuto.prefers(origin,target))->"Übersetzen und Automatik bestätigen"
                         else->"Ganze Seite übersetzen"
                     })
                 }

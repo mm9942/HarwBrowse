@@ -18,39 +18,37 @@ internal object HarwPageAnalysis {
     // Selected only for the digest-pinned SDK that exports the verified fence.
     val available = true
 
-    suspend fun configuration(context: Context, owner: ChatGptProvider?): PageRoleConfiguration =
+    suspend fun configuration(context: Context, owner: ChatGptProvider?, approval: PageAccountApproval): PageRoleConfiguration =
         withContext(Dispatchers.IO) {
             check(HarwPageProvider.runtimeAvailable())
             val app = context.applicationContext
             val status = owner?.status()
             ProviderStore(app.filesDir.absolutePath, AndroidPlatformKeystore(app)).use { store ->
-                val configured = mutableSetOf<PageAnalysisRole>()
-                val executable = mutableSetOf<PageAnalysisRole>()
+                val options = mutableMapOf<PageAnalysisRole, PageRoleOption>()
                 PageAnalysisRole.entries.forEach { role ->
                     val assignment = store.appModelAssignment(role.function())
-                    when (val choice = assignment.selection) {
-                        AppModelChoice.Disabled -> Unit
+                    options[role] = when (val choice = assignment.selection) {
+                        AppModelChoice.Disabled -> return@forEach
                         is AppModelChoice.Exact -> {
-                            configured += role
-                            if (!assignment.unavailable && assignment.provider == choice.provider &&
-                                assignment.model == choice.model) executable += role
+                            val available = !assignment.unavailable && assignment.provider == choice.provider &&
+                                assignment.model == choice.model
+                            PageRoleOption(HarwPageChoice(choice.provider, choice.model),
+                                if (available) null else PageRoleBlock.LocalUnavailable)
                         }
                         is AppModelChoice.External -> {
-                            configured += role
-                            if (liveAnalysisAccount(listOf(HarwPageChoice(choice.provider, choice.model, choice.account)),
-                                    status?.revision, status)) executable += role
+                            val route = HarwPageChoice(choice.provider, choice.model, choice.account)
+                            PageRoleOption(route, approval.block(route, status))
                         }
-                        // Never silently fall back to another provider.
-                        else -> configured += role
+                        else -> PageRoleOption(null, PageRoleBlock.Unsupported)
                     }
                 }
-                PageRoleConfiguration(configured, executable)
+                PageRoleConfiguration(options)
             }
         }
 
     suspend fun prepare(
         context: Context, frame: RenderIr, target: String, translation: HarwPageChoice,
-        roles: Set<PageAnalysisRole>, owner: ChatGptProvider?, current: () -> Boolean
+        roles: Set<PageAnalysisRole>, owner: ChatGptProvider?, approval: PageAccountApproval, current: () -> Boolean
     ): PageAnalysisJob {
         check(available && HarwPageProvider.runtimeAvailable())
         val retained = AtomicReference<NativeAnalysisJob?>()
@@ -64,7 +62,7 @@ internal object HarwPageAnalysis {
                         .associateWith { store.exact(it) }
                     check(translation == assignments.getValue(AppFunction.TRANSLATION))
                     val status = owner?.status()
-                    check(liveAnalysisAccount(assignments.values, status?.revision, status))
+                    check(approval.accepts(assignments.values, status))
                     val grants = buildList {
                         add(AdapterCapability.ANALYZE_CONTENT)
                         if (roles.any { assignments.getValue(it.function()).accountRef != null })
@@ -77,7 +75,7 @@ internal object HarwPageAnalysis {
                         val fence = session.captureRoleFence(assignments.keys.toList())
                         try {
                             check(fence.isCurrent() && assignments.all { (role, expected) -> store.exact(role) == expected })
-                            NativeAnalysisJob(store, session, fence, target, assignments, owner, status?.revision, current)
+                            NativeAnalysisJob(store, session, fence, target, assignments, owner, approval, current)
                         } catch (e: Throwable) {
                             fence.close()
                             throw e
@@ -133,7 +131,7 @@ private class NativeAnalysisJob(
     private val target: String,
     private val assignments: Map<AppFunction, HarwPageChoice>,
     private val owner: ChatGptProvider?,
-    private val revision: Long?,
+    private val approval: PageAccountApproval,
     private val current: () -> Boolean
 ) : PageAnalysisJob {
     private var analysis: AnalysisPermit? = null
@@ -167,7 +165,7 @@ private class NativeAnalysisJob(
     })
     override fun close() = lifetime.close()
 
-    override fun accountCurrent() = liveAnalysisAccount(assignments.values, revision, owner?.status())
+    override fun accountCurrent() = approval.accepts(assignments.values, owner?.status())
 
     // Assignment epochs are a workflow-wide snapshot, not a fresh permit.
     // The FFI check can touch the keystore and disk, so never call it on Main.
@@ -181,7 +179,7 @@ private class NativeAnalysisJob(
         check(current() && accountCurrent() && rolesCurrent() && activeLease.get() == null)
         val lease = checkNotNull(provider.externalLease(checkNotNull(choice.accountRef), choice.model))
         try {
-            check(activeLease.compareAndSet(null, lease) && provider.externalLive(lease) && lease.revision == revision)
+            check(activeLease.compareAndSet(null, lease) && provider.externalLive(lease) && lease.revision == approval.providerRevision && accountCurrent())
             return send(provider, lease)
         } finally {
             activeLease.compareAndSet(lease, null)

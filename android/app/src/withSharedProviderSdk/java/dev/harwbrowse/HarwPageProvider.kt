@@ -80,9 +80,9 @@ internal object HarwPageProvider {
             })})}
 
     suspend fun prepareDocument(context:Context,source:String,target:String,ir:RenderIr,
-                                choice:HarwPageChoice,owner:ChatGptProvider?):HarwDocumentPermit? {
+                                choice:HarwPageChoice,owner:ChatGptProvider?,admitted:()->Boolean):HarwDocumentPermit? {
         if(!runtimeAvailable())return null
-        if(choice.accountRef!=null)return prepareExternalDocument(context,source,target,ir,choice,owner)
+        if(choice.accountRef!=null)return prepareExternalDocument(context,source,target,ir,choice,owner,admitted)
         val native=HarwLocalDocumentTranslation.prepare(context,source,target,frame(ir))
         return try {
             check(native.review.sourceLocale==source && native.review.targetLocale==target)
@@ -105,7 +105,8 @@ internal object HarwPageProvider {
     }
 
     private suspend fun prepareExternalDocument(context:Context,source:String,target:String,ir:RenderIr,
-                                               choice:HarwPageChoice,owner:ChatGptProvider?):HarwDocumentPermit? {
+                                               choice:HarwPageChoice,owner:ChatGptProvider?,admitted:()->Boolean):HarwDocumentPermit? {
+        if(!admitted())return null
         if(choice.provider!="chatgpt-plan"||choice.accountRef==null||owner==null)return null
         val lease=owner.externalLease(choice.accountRef,choice.model) ?:return null
         val native=try{HarwExternalDocumentTranslation.prepare(context,
@@ -122,17 +123,17 @@ internal object HarwPageProvider {
                 override suspend fun execute(fresh:RenderIr,verify:suspend ()->Boolean):List<String>{
                     check(fresh==ir)
                     val frozen=frame(fresh)
-                    dispatchExternalDocumentBatches(review.requests,verify,{owner.externalLive(lease)},
+                    dispatchExternalDocumentBatches(review.requests,verify,{admitted() && owner.externalLive(lease)},
                         take={index->try{native.takeConfirmedBatch(frozen,index.toUInt())}
                             catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}},
                         request={batch->
                             // Only the shared IR payload, never source URL or credentials.
                             owner.externalResponse(lease,batch.inputJson,batch.instruction,batch.outputLimit.toInt(),batch.count.toInt()){
-                                native.isCurrent(frozen)
+                                admitted() && native.isCurrent(frozen) && admitted()
                             }
                         },accept={index,answer->try{native.acceptBatch(frozen,index.toUInt(),answer.text,answer.outputTokens.toULong())}
                             catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}})
-                    check(verify()&&owner.externalLive(lease))
+                    check(verify()&&admitted()&&owner.externalLive(lease))
                     val patches=try{native.finishConfirmed(frozen)}catch(e:MobileException.Internal){throw TranslationDispatchException(TranslationDispatchFault.fromNativeDetail(e.detail))}
                     check(patches.size==ir.slots.size&&patches.zip(ir.slots).all{(result,slot)->
                         result.id==slot.id.toULong()&&result.group==slot.group.toULong()&&result.role==role(slot.semantic)})

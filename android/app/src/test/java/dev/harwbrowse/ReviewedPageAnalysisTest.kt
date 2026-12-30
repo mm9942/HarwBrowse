@@ -139,13 +139,17 @@ class ReviewedPageAnalysisTest {
     @Test fun configuredRolesRequireReviewEvenWhenOneIsUnavailable() {
         val t = PageAnalysisRole.Terminology
         val v = PageAnalysisRole.Verification
-        val config = PageRoleConfiguration(setOf(t, v), setOf(t))
+        val route = HarwPageChoice("api", "fixture")
+        val config = PageRoleConfiguration(mapOf(
+            t to PageRoleOption(route, null),
+            v to PageRoleOption(route, PageRoleBlock.LocalUnavailable)
+        ))
         check(!config.permitsExistingAutoRule())
         check(!config.canPrepare(config.configured))
         check(config.canPrepare(setOf(t)))
         check(config.canPrepare(emptySet()))
         check(!config.canPrepare(setOf(PageAnalysisRole.Continuity)))
-        check(PageRoleConfiguration(emptySet(), emptySet()).permitsExistingAutoRule())
+        check(PageRoleConfiguration(emptyMap()).permitsExistingAutoRule())
     }
 
     @Test fun workflowRoleFenceCannotBeReplacedAfterQuoteOrConsent() = runBlocking {

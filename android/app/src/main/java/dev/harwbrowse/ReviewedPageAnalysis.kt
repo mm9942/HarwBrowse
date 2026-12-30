@@ -10,17 +10,6 @@ internal enum class PageAnalysisRole(val title: String) {
     Terminology("Begriffe und Namen"), Continuity("Beziehungen"), Verification("Überprüfung")
 }
 
-/** Configuration discovery is a read-only hint, not a provider grant.
- * Configured but unavailable roles remain visible and selected until the user
- * explicitly removes them from this page review. */
-internal data class PageRoleConfiguration(
-    val configured: Set<PageAnalysisRole>, val executable: Set<PageAnalysisRole>
-) {
-    init { require(executable.all { it in configured }) }
-    fun canPrepare(roles: Set<PageAnalysisRole>) = roles.all { it in executable }
-    fun permitsExistingAutoRule() = configured.isEmpty()
-}
-
 internal data class AnalysisRange(val role: PageAnalysisRole, val first: Int, val count: Int)
 internal data class AnalysisCall(
     val range: AnalysisRange, val choice: HarwPageChoice, val endpoint: String,

@@ -29,8 +29,20 @@ internal object SiteTranslationPreferenceCodec {
  * The rule cannot grant DOM or network authority; the original foreground IR
  * capture/native permit still decide. Reservations are never refunded/replayed. */
 internal class SiteAutoTranslation(restorationPending:Boolean=false) {
-    private data class Rule(val target:Target,val choice:HarwPageChoice,val endpoint:String)
-    private val rules=mutableStateMapOf<String,Rule>()
+    // Each confirmation gets a distinct object, even for identical choices.
+    // Never retain a page, renderer, token or account snapshot in the rule.
+    internal class Grant(
+        val origin:String,val target:Target,val choice:HarwPageChoice,val endpoint:String,
+        private val approval:PageAccountApproval?
+    ) {
+        @Volatile private var retired=false
+        fun retire(){retired=true}
+        fun live()=!retired && (if(choice.accountRef==null) choice.provider!="chatgpt-plan"
+            else approval?.current(choice)==true)
+        fun accepts(current:PageAccountApproval?)=live() && (choice.accountRef==null ||
+            (approval?.sameSession(current)==true && current?.current(choice)==true))
+    }
+    private val rules=mutableStateMapOf<String,Grant>()
     private val preferences=mutableStateMapOf<String,Target>()
     private val reviewOffered=mutableStateMapOf<String,Boolean>()
     private val attempted=mutableSetOf<EngineSlot>()
@@ -52,37 +64,51 @@ internal class SiteAutoTranslation(restorationPending:Boolean=false) {
     fun preferenceSnapshot():List<String>?=if(loaded)SiteTranslationPreferenceCodec.encode(preferences.toMap())else null
     fun noteStorageResult(saved:Boolean){storageNotice=if(saved)"" else "Website-Regel konnte nicht gespeichert werden. Beim Neustart erfolgt keine automatische Übertragung ohne neue Freigabe."}
     fun prefers(origin:String,target:Target)=preferences[origin]==target
-    fun wants(origin:String,target:Target)=rules[origin]?.target==target&&remaining>0
+    fun grant(origin:String)=rules[origin]
+    fun wants(origin:String,target:Target)=remaining>0 && rules[origin]?.let {it.target==target && it.live()}==true
     fun enabled(origin:String)=preferences.containsKey(origin)
     fun offer(origin:String,target:Target)=wants(origin,target)||
-        (prefers(origin,target)&&origin !in rules&&reviewOffered[origin]!=true)
+        (prefers(origin,target)&&rules[origin]?.live()!=true&&reviewOffered[origin]!=true)
     fun noteReviewOffered(origin:String){if(origin in preferences)reviewOffered[origin]=true}
-    fun pauseForReview(origin:String){rules.remove(origin);noteReviewOffered(origin)}
-    /** A provider/account rejection suspends, but never erases, all matching
-     * session auto-grants. A new explicit review is required to re-arm them. */
-    fun pauseProvider(choice:HarwPageChoice){
-        val account=choice.accountRef?:return
-        val affected=rules.filterValues{it.choice.provider==choice.provider&&it.choice.accountRef==account}.keys.toList()
-        affected.forEach(::pauseForReview)
+    fun pauseForReview(origin:String){rules.remove(origin)?.retire();noteReviewOffered(origin)}
+    fun pause(grant:Grant?) {
+        if(grant!=null && rules[grant.origin]===grant) pauseForReview(grant.origin)
     }
+
+    // Capture at dispatch. A delayed provider failure can only retire those
+    // exact grants, including on other sites that still use the same account.
+    fun providerGrants(choice:HarwPageChoice):List<Grant> {
+        val account=choice.accountRef ?:return emptyList()
+        return rules.values.filter {it.choice.provider==choice.provider && it.choice.accountRef==account}
+    }
+
     fun matches(origin:String,target:Target,choice:HarwPageChoice)=
-        remaining>0&&rules[origin]?.let{it.target==target&&it.choice==choice}==true
-    fun enable(origin:String,target:Target,review:HarwDocumentReview):Boolean {
+        wants(origin,target) && rules[origin]?.choice==choice
+
+    fun enable(origin:String,target:Target,review:HarwDocumentReview,approval:PageAccountApproval?=null):Boolean {
+        val next=Grant(origin,target,review.choice,review.endpoint,approval.takeIf {review.choice.accountRef!=null})
+        if(!next.live())return false
         if(directOrigin(origin)!=origin||origin.length>512||review.endpoint.isBlank()||
             !ArticleApproval.validModel(review.choice.model)||!bounded(review)||
             (origin !in preferences&&preferences.size>=SiteTranslationPreferenceCodec.MAX_SITES))return false
         if(!restoreAttempted)touchedBeforeRestore.add(origin)
         preferences[origin]=target
-        rules[origin]=Rule(target,review.choice,review.endpoint)
+        reviewOffered.remove(origin)
+        rules.put(origin,next)?.retire()
         return true
     }
-    fun disable(origin:String){if(!restoreAttempted)touchedBeforeRestore.add(origin);rules.remove(origin);preferences.remove(origin);reviewOffered.remove(origin)}
+    fun disable(origin:String){if(!restoreAttempted)touchedBeforeRestore.add(origin);rules.remove(origin)?.retire();preferences.remove(origin);reviewOffered.remove(origin)}
     private fun bounded(review:HarwDocumentReview)=review.count in 1..512 && review.requests in 1..8 &&
         review.inputBytes in 1..(128*1024) && review.reservedOutputTokens in 1..65536
-    fun reserve(origin:String,target:Target,slot:EngineSlot,review:HarwDocumentReview):Boolean {
+    fun canReserve(origin:String,target:Target,slot:EngineSlot,review:HarwDocumentReview,
+                   expected:Grant?,approval:PageAccountApproval?):Boolean {
         val rule=rules[origin]?:return false
-        if(rule.target!=target||rule.choice!=review.choice||rule.endpoint!=review.endpoint||!bounded(review)||
-            review.requests>remaining||slot in attempted||attempted.size>=32)return false
+        return rule===expected && rule.target==target && rule.choice==review.choice && rule.endpoint==review.endpoint &&
+            bounded(review) && review.requests<=remaining && slot !in attempted && attempted.size<32 && rule.accepts(approval)
+    }
+    fun reserve(origin:String,target:Target,slot:EngineSlot,review:HarwDocumentReview,
+                expected:Grant?=rules[origin],approval:PageAccountApproval?=null):Boolean {
+        if(!canReserve(origin,target,slot,review,expected,approval))return false
         attempted.add(slot);remaining-=review.requests
         return true
     }
