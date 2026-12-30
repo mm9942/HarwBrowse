@@ -998,6 +998,9 @@ internal object WorldCode {
             }
           }
           if(members.some(n=>!visible(n,block))) continue;
+          // The one-shot document goes to the compiler in reading order even
+          // if the reader opened the sheet halfway through a chapter.
+          if(inventory()) { near.push({members,block}); continue; }
           const range=doc.createRange();
           range.selectNodeContents(node);
           const bounds=range.getBoundingClientRect();
@@ -1005,8 +1008,8 @@ internal object WorldCode {
           bucket.push({members,block});
         }
         if(wholeDocument()) scanTruncated=scanTruncated || (scanned===4096 && walker.nextNode()!==null);
-        // Stable native slot numbers follow frozen viewport priority and DOM
-        // order inside each tier. Never renumber after translated text reflows.
+        // Only excerpt/continuation queues prioritize the viewport. Once
+        // assigned, slot IDs survive scrolling and translation reflow.
         let first=1;
         return near.concat(later).map(group=>{
           const id=first;
@@ -1020,8 +1023,15 @@ internal object WorldCode {
       // All structural, CharacterData and privacy/role attribute mutations
       // remain revoking, including ABA changes of captured text.
       function unsafeRecords(records) {
-        return records.some(r=>!inventory() || r.type!=='attributes' ||
-          !['class','style'].includes(r.attributeName));
+        return records.some(r=>{
+          if(!inventory())return true;
+          // Moving a whole paragraph leaves the literal and its immediate
+          // parent unchanged. Reject removal anywhere on its captured path,
+          // including remove/reinsert, but ignore unrelated sibling churn.
+          if(r.type==='childList' && plan?.ancestors.has(r.target) && !plan.roots.has(r.target))
+            return Array.from(r.removedNodes).some(n=>plan.roots.has(n)||plan.ancestors.has(n));
+          return r.type!=='attributes' || !['class','style'].includes(r.attributeName);
+        });
       }
       function activeSensitive() {
         return doc.activeElement?.closest('input,textarea,select,[contenteditable],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]') ||
@@ -1094,20 +1104,22 @@ internal object WorldCode {
           if (!nodes.length) return [key,[],ceiling,scanTruncated || ordered.some(group=>group.id>anchor)];
           const history=plan ? plan.history.concat(plan.nodes) : [];
           const observer=plan ? plan.observer : new MutationObserver(records=>{if(unsafeRecords(records))expire();});
+          const roots=new Set(), ancestors=new Set();
           if (ceiling) {
             // Freeze the captured groups, not an unrelated carousel or banner.
             // Before send/apply, every source, parent, role and visible box is
             // independently revalidated against the native document lease.
-            const ancestors=new Set();
             for(const item of nodes) {
               const group=item.block||item.parent;
+              roots.add(group);
               observer.observe(group,{subtree:true,characterData:true,childList:true,attributes:true});
               for(let a=group.parentElement;a;a=a.parentElement) ancestors.add(a);
             }
-            for(const a of ancestors) if(!nodes.some(item=>(item.block||item.parent)===a))
-              observer.observe(a,{attributes:true});
+            if(inventory())ancestors.add(doc);
+            for(const a of ancestors) if(!roots.has(a))
+              observer.observe(a,{attributes:true,childList:inventory()});
           } else observer.observe(doc,{subtree:true,characterData:true,childList:true,attributes:true});
-          plan={key,nodes,ordered,history,previous:anchor,anchor:rows[rows.length-1][1],observer,applied:false};
+          plan={key,nodes,ordered,history,roots,ancestors,previous:anchor,anchor:rows[rows.length-1][1],observer,applied:false};
           return [key,rows,ceiling,scanTruncated || ordered.some(group=>group.id>plan.anchor)];
         }
         if (op==='undoHistory') {

@@ -19,10 +19,19 @@ async function evalWorld(expression){const r=await cdp.send('Runtime.evaluate',{
 await evalWorld(`globalThis.HarwArticleSignal={postMessage(){}};${bootstrap.replace('__NAV_DATA__',Buffer.from(JSON.stringify([url,key])).toString('base64'))}`);
 const command=(op,arg,after=null)=>evalWorld(`globalThis.__harwWorldV1(${JSON.stringify([key,op,url,arg,after])})`).then(JSON.parse);
 const links=await page.locator('a').evaluateAll(a=>a.map(x=>x.getAttribute('href')));
+// Start mid-chapter. A viewport-first inventory would scramble both native
+// context and stable analysis ordinals around the two viewport boundaries.
+await page.evaluate(()=>scrollTo(0,900));
+const initialScroll=await page.evaluate(()=>scrollY);
+assert(initialScroll>0);
 const captured=await command('read',[0,512,0,-2,true,false]);assert.equal(captured[0],key);
 const all=captured[1];assert.equal(all.length,87,'whole eligible inventory in ONE renderer projection');assert.equal(captured[3],false);
 assert(all.every(r=>!/PRIVATE|HIDDEN|SECRET|DO_NOT_CAPTURE/.test(r[0])),'no forms, hidden or private data');
 assert(all.some(r=>r[0]==='文章の段落 80')&&all.some(r=>r[0]==='ホーム')&&all.some(r=>r[0]==='詳細'&&r[2]==='button'));
+assert.deepEqual(all.filter(r=>r[2]==='p').map(r=>r[0]),
+  Array.from({length:80},(_,i)=>'文章の段落 '+(i+1)),'chapter order must not depend on scroll');
+assert.deepEqual(all.map(r=>r[1]),Array.from({length:87},(_,i)=>i+1));
+assert.equal(await page.evaluate(()=>scrollY),initialScroll);
 const original=all.map(r=>r[0]);const translated=original.map((_,i)=>`Deutsch ${i+1}`);
 assert.deepEqual(await command('read',[0,512,0,-2,true,false]),[],'inventory is single use');
 assert.deepEqual(await command('check',original),[key,true]);
@@ -32,6 +41,9 @@ await page.evaluate(()=>{
   document.body.style.paddingTop='16px';
   document.querySelector('main > p').classList.add('cosmetic');
   document.querySelector('#carousel').replaceChildren(document.createElement('img'));
+  const decoration=document.createElement('span');
+  document.querySelector('main').prepend(decoration);
+  decoration.remove();
   scrollTo(0,600);
 });
 const scrollBefore=await page.evaluate(()=>scrollY);
@@ -41,6 +53,27 @@ assert.deepEqual(await command('apply',original,translated),[key,true]);
 assert.equal(await page.evaluate(()=>scrollY),scrollBefore);assert.deepEqual(await page.locator('a').evaluateAll(a=>a.map(x=>x.getAttribute('href'))),links);
 assert.deepEqual(await command('undo',translated,original),[key,true]);assert.equal(await page.locator('main > p').nth(79).textContent(),'文章の段落 80');
 assert.equal(requests.length,originBaseline,'capture/check/apply/undo must not request the origin');console.log('PASS zero new origin requests; one document inventory (87 slots), one exact patch, undo, private exclusion, no automatic scroll or changed links; tolerated user scroll, cosmetic/layout and unrelated carousel changes');
+// Whole-node moves do not mutate the text or its parent. A round trip
+// still retires the frozen source, even though the final DOM is identical.
+const moved=await cdp.send('Page.createIsolatedWorld',{frameId:frameTree.frame.id,worldName:'HarwMovedBlock'});
+async function movedEval(expression){
+  const r=await cdp.send('Runtime.evaluate',{expression,contextId:moved.executionContextId,returnByValue:true});
+  if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));
+  return r.result.value;
+}
+await movedEval(`globalThis.HarwArticleSignal={postMessage(){}};${bootstrap.replace('__NAV_DATA__',Buffer.from(JSON.stringify([url,key])).toString('base64'))}`);
+const movedCommand=(op,arg,after=null)=>movedEval(`globalThis.__harwWorldV1(${JSON.stringify([key,op,url,arg,after])})`).then(JSON.parse);
+const beforeMove=await movedCommand('read',[0,512,0,-2,true,false]);
+assert.deepEqual(beforeMove[1],all);
+await page.locator('main > p').nth(35).evaluate(p=>{
+  const next=p.nextElementSibling;
+  next.after(p);
+  next.before(p);
+});
+assert.deepEqual(await movedCommand('check',original),[key,false]);
+assert.deepEqual(await movedCommand('apply',original,translated),[key,false]);
+assert.equal(await page.locator('main > p').nth(35).textContent(),'文章の段落 36');
+assert.equal(requests.length,originBaseline);
 await page.reload();await page.waitForLoadState('networkidle');const freshBaseline=requests.length;const freshTree=await cdp.send('Page.getFrameTree');const fresh=await cdp.send('Page.createIsolatedWorld',{frameId:freshTree.frameTree.frame.id,worldName:'HarwDocumentStale'});
 async function freshEval(expression){const r=await cdp.send('Runtime.evaluate',{expression,contextId:fresh.executionContextId,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
 await freshEval(`globalThis.HarwArticleSignal={postMessage(){}};${bootstrap.replace('__NAV_DATA__',Buffer.from(JSON.stringify([url,key])).toString('base64'))}`);

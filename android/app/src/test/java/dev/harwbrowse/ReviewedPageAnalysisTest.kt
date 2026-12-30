@@ -205,6 +205,38 @@ class ReviewedPageAnalysisTest {
         check(!accepts(output = 2049u))
     }
 
+    @Test fun verificationAllowsCandidateExpansionBeforeConsent() {
+        val source = "é ".repeat(266) + "!!" // 800 UTF-8 bytes
+        val candidate = "à ".repeat(333) + "!" // 1,000 UTF-8 bytes
+        val rows = (1L..7L).map { RenderIrSlot(it, it, Semantic.Prose, source) }
+        val frame = RenderIr("surface", "visit", 1, 1, rows)
+        val role = PageAnalysisRole.Verification
+        val ranges = analysisRanges(frame, setOf(role))
+        check(ranges == listOf(AnalysisRange(role, 0, 4), AnalysisRange(role, 4, 3)))
+        fun requestBytes(count: Int, value: String): Int {
+            val body = (1..count).joinToString(",") {
+                """{"role":"prose","group":$it,"source":"$source","translation":"$value"}"""
+            }
+            return """{"source_locale":"und","target_locale":"de","rows":[$body]}""".encodeToByteArray().size
+        }
+        check(requestBytes(7, source) <= ANALYSIS_BYTES)
+        check(requestBytes(7, candidate) > ANALYSIS_BYTES)
+        check(ranges.all { requestBytes(it.count, candidate) <= ANALYSIS_BYTES })
+        val terms = PageAnalysisRole.Terminology
+        check(analysisRanges(frame, setOf(terms)) == listOf(AnalysisRange(terms, 0, 7)))
+    }
+
+    @Test fun verificationMarginDoesNotSplitGroupsOrInvalidateAnEightCallPlan() {
+        val role = PageAnalysisRole.Verification
+        val rows = (1L..40L).map { RenderIrSlot(it, it, Semantic.Prose, "字 ".repeat(200)) }
+        val frame = RenderIr("surface", "visit", 1, 1, rows)
+        check(analysisRanges(frame, setOf(role)) == (0..7).map { AnalysisRange(role, it * 5, 5) })
+        val group = rows.take(5).map { it.copy(group = 1L) }
+        val grouped = frame.copy(slots = group + rows[5])
+        check(analysisRanges(grouped, setOf(role)) ==
+            listOf(AnalysisRange(role, 0, 5), AnalysisRange(role, 5, 1)))
+    }
+
     @Test fun rangesNeverSplitInlineGroupsOrSkipOverflow() {
         val rows = (1L..65L).map { RenderIrSlot(it, minOf(it, 64L), Semantic.Prose, "chapter") }
         val frame = RenderIr("surface", "visit", 1, 1, rows)

@@ -41,7 +41,12 @@ internal const val HINT_BYTES_PER_BATCH = 2048
 /** Keep original ordinals and whole inline groups. Never compact the frame,
  * bridge a navigation gap or silently drop the end of a long document. Native
  * preparation checks the exact JSON size and model limits again. */
-internal fun analysisRanges(frame: RenderIr, roles: Set<PageAnalysisRole>): List<AnalysisRange> {
+internal fun analysisRanges(frame: RenderIr, roles: Set<PageAnalysisRole>): List<AnalysisRange> =
+    partitionAnalysis(frame, roles, expansion = 2)
+
+private fun partitionAnalysis(
+    frame: RenderIr, roles: Set<PageAnalysisRole>, expansion: Int
+): List<AnalysisRange> {
     require(roles.isNotEmpty() && frame.slots.size in 1..512)
     val slots = frame.slots
     val result = mutableListOf<AnalysisRange>()
@@ -60,11 +65,16 @@ internal fun analysisRanges(frame: RenderIr, roles: Set<PageAnalysisRole>): List
             val start = i
             val head = slots[i]
             var size = 0
+            var margin = 0
             do {
                 val row = slots[i++]
                 require(row.semantic == head.semantic)
-                val text = row.text.encodeToByteArray().size + row.text.count { it == '"' || it == '\\' }
+                val utf8 = row.text.encodeToByteArray().size
+                val text = utf8 + row.text.count { it == '"' || it == '\\' }
                 size += 80 + if (verify) text * 2 else text
+                // The unsent identity probe measures two source strings. Allow
+                // the candidate to grow toward the document compiler estimate.
+                if (verify) margin += (2 * utf8 + 8 - text) * expansion / 2
             } while (i < slots.size && slots[i].group == head.group)
             if (head.semantic !in setOf(Semantic.Heading, Semantic.Prose, Semantic.Footnote)) {
                 flush()
@@ -72,14 +82,20 @@ internal fun analysisRanges(frame: RenderIr, roles: Set<PageAnalysisRole>): List
             }
             val group = i - start
             require(group <= 64 && size <= ANALYSIS_BYTES - 128)
-            if (count + group > 64 || bytes + size > ANALYSIS_BYTES - 128) flush()
+            // A single group must remain intact even when the extra margin
+            // alone would put it over the limit. Native checks actual bytes.
+            val planned = minOf(size + margin, ANALYSIS_BYTES - 128)
+            if (count + group > 64 || bytes + planned > ANALYSIS_BYTES - 128) flush()
             if (count == 0) first = start
             count += group
-            bytes += size
+            bytes += planned
         }
         flush()
     }
     val checks = result.count { it.role == PageAnalysisRole.Verification }
+    // At most three local packing passes (full, half, no extra margin).
+    // Keep otherwise viable eight-call plans. Never repack after approval.
+    if (checks > 8 && expansion > 0) return partitionAnalysis(frame, roles, expansion - 1)
     require(result.isNotEmpty() && checks <= 8 && result.size - checks <= 8)
     return result
 }
