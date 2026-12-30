@@ -1030,6 +1030,8 @@ class MainActivity : ComponentActivity() {
         val recoveryStore=remember {ActiveSessionPersistence.device(applicationContext)}
         var restoreEnabled by remember {mutableStateOf(true)}
         var restoreReady by remember {mutableStateOf(false)}
+        var restoreDeferred by remember {mutableStateOf(false)}
+        var restoreRetry by remember {mutableStateOf(0)}
         var pendingReload by remember {mutableStateOf<Tab?>(null)}
         val favoriteStore=remember {PersistentFavorites(
             read={withContext(Dispatchers.IO){Favorites.saved.read(applicationContext)}},
@@ -1161,8 +1163,9 @@ class MainActivity : ComponentActivity() {
 
             snapshotFlow {
                 val initial = tab
-                Triple(initial, tabs.size, mayReplace(initial))
-            }.collect { (initial, count, replace) ->
+                Triple(initial, tabs.size, mayReplace(initial)) to restoreRetry
+            }.collect { (request, _) ->
+                val (initial, count, replace) = request
                 if (restoreReady || tab !== initial || tabs.size != count || mayReplace(initial) != replace)
                     return@collect
                 var resumed: Tab? = null
@@ -1170,7 +1173,9 @@ class MainActivity : ComponentActivity() {
                 val result = recoveryStore.retryRestoration(
                     capacity = if (replace) 8 else 8 - count,
                     create = { row -> createBrowserTab(false, row.scripts && scripts, false) },
-                    prepare = { item, row -> item.prepareRecovered(row) },
+                    prepare = { item, row ->
+                        try { item.prepareRecovered(row) } catch (_: RuntimeException) { false }
+                    },
                     dispose = { item -> item.dispose() },
                     install = install@{ snapshot, candidates ->
                         if (tab !== initial || tabs.size != count || mayReplace(initial) != replace)
@@ -1199,6 +1204,7 @@ class MainActivity : ComponentActivity() {
                         true
                     }
                 )
+                restoreDeferred = result == ActiveSessionPersistence.RestoreResult.Deferred
                 if (result == ActiveSessionPersistence.RestoreResult.Ready) {
                     restoreReady = true
                     replaced?.let { old -> window.decorView.post { old.dispose() } }
@@ -1709,6 +1715,7 @@ class MainActivity : ComponentActivity() {
                     when(page) {
                         "diagnostics" -> if(!tab.isPrivate) BrowserExitDiagnosticsPanel()
                         "tabs" -> {
+                            if(restoreDeferred)MenuRow("tabs","Wiederherstellung erneut versuchen"){restoreRetry++}
                             if(restoreReady)PreferenceSwitch("Normale Tabs automatisch wiederherstellen",restoreEnabled){restoreEnabled=it}
                             Text("Die Sitzung speichert sichere Adressen, Auswahl, Beschriftungen, Reihenfolge und Gruppierung lokal verschlüsselt. Private Tabs und Zugangsdaten bleiben ausgeschlossen.")
                             if(recoveryStore.notice.isNotBlank())Text(recoveryStore.notice,style=MaterialTheme.typography.bodySmall)
