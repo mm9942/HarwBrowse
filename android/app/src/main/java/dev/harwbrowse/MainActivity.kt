@@ -1020,7 +1020,9 @@ class MainActivity : ComponentActivity() {
             save={rows->withContext(Dispatchers.IO){OriginHistoryCodec.vault.save(applicationContext,rows)}},
             erase={withContext(Dispatchers.IO){Favorites.history.delete(applicationContext)&&OriginHistoryCodec.vault.delete(applicationContext)}},
             clearPending={prefs.getBoolean("origin-history-clear-pending",false)},
-            markClearPending={pending->prefs.edit().putBoolean("origin-history-clear-pending",pending).commit()})}
+            markClearPending={pending->prefs.edit().putBoolean("origin-history-clear-pending",pending).commit()},
+            recordingPaused={prefs.getBoolean("origin-history-recording-paused",false)},
+            writeRecordingPaused={paused->prefs.edit().putBoolean("origin-history-recording-paused",paused).commit()})}
         LaunchedEffect(historyStore){
             historyStore.initialize()
             snapshotFlow{historyLog.snapshot() to historyStore.clearRequest}.collect{(snapshot,request)->
@@ -1757,7 +1759,7 @@ class MainActivity : ComponentActivity() {
                                 })
                         }
                         "history" -> {
-                            if(historyStore.ready)PreferenceSwitch("Verlauf auf diesem Gerät speichern",historyLog.enabled) {historyLog.enabled=it}
+                            if(historyStore.ready)PreferenceSwitch("Verlauf auf diesem Gerät speichern",historyLog.enabled) {historyStore.setRecording(it)}
                             if(historyStore.ready&&!historyLog.enabled)Text("Die Aufzeichnung ist pausiert. Aktiviere sie für neue normale Verlaufseinträge.",style=MaterialTheme.typography.bodySmall)
                             if(historyStore.notice.isNotBlank())Text(historyStore.notice,style=MaterialTheme.typography.bodySmall,
                                 color=MaterialTheme.colorScheme.onSurfaceVariant)
