@@ -1,0 +1,4 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="25.5%">
+    <bitmap android:src="@drawable/harw_globe_lion" android:gravity="fill" android:filter="true"/>
+</inset>
